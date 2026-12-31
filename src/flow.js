@@ -1,0 +1,221 @@
+import { CONFIG } from "./config.js";
+import { StopError, createApple } from "./apple.js";
+import { createGitHub } from "./github.js";
+import {
+  assess, chooseGroups, findProduct, highestBuild, isBuildable, manualPlan, newWorkflow, nextBuildNumber,
+  planBranch, recogniseWorkflow, repositoryMatch, stepText, toArchive, variablesMatch, withGroups, withVariables
+} from "./plan.js";
+
+const cloneUrl = (owner) => `https://github.com/${owner}/${CONFIG.repo}.git`;
+const changed = (what) => new StopError(`${what} Nothing more was changed. Press Check to see the current state.`);
+
+// input: { teamId, owner, branch, bundleId, groupId, manual: { startBranch, fromUpstream } | null }
+export function createFlow({ fetch, uuid, timeoutMs }) {
+  // Check and every lookup use a client that refuses to write.
+  const reader = createApple({ fetch, timeoutMs });
+  const writer = createApple({ fetch, timeoutMs, allowWrites: true });
+  const github = createGitHub({ fetch, timeoutMs });
+
+  async function loadTeams() {
+    const teams = await reader.teams();
+    if (!teams.length) throw new StopError("This account belongs to no team of the Apple Developer Program.");
+    const active = await reader.activeProvider();
+    const isActive = (t) => (t.providerId ?? t.id) === active;
+    return { teams, activeId: teams.find(isActive)?.id ?? null };
+  }
+
+  const highestOf = async (appId) =>
+    highestBuild(await reader.buildVersions(appId, (versions) => highestBuild(versions) !== null));
+
+  // The workflow with our name: null, { foreign } or { id, content, stage, hasGroup }.
+  async function findWorkflow(team, product) {
+    const all = await reader.workflows(team, product);
+    const named = all.filter((w) => w.name === CONFIG.workflowName);
+    const others = all.filter((w) => w.name !== CONFIG.workflowName).map((w) => w.name);
+    if (!named.length) return { others, workflow: null, foreign: null };
+    if (named.length > 1) return { others, workflow: null, foreign: ["there are several with this name"] };
+    const content = await reader.workflow(team, product, named[0].id);
+    const seen = recogniseWorkflow(content);
+    if (!seen.ours) return { others, workflow: null, foreign: seen.differences };
+    return { others, foreign: null, workflow: { id: named[0].id, content, stage: seen.stage, hasGroup: seen.hasGroup } };
+  }
+
+  async function ownWorkflow(team, product, workflowId) {
+    const content = await reader.workflow(team, product, workflowId);
+    const seen = recogniseWorkflow(content);
+    if (!seen.ours) throw changed(`The workflow looks different from what this tool makes: ${seen.differences.join(", ")}.`);
+    return { content, ...seen };
+  }
+
+  // `plan` skips the GitHub lookups when the caller already has a plan and does not act on it.
+  async function check(input, plan = null) {
+    const { owner, bundleId, branch } = input;
+    const state = {
+      input, bundleId, branch, fork: `${owner}/${CONFIG.repo}`,
+      app: null, appId: null, highest: 0, connected: false, connectDetail: null, handle: null, provider: null, issues: [],
+      product: null, productProblem: null, workflow: null, foreign: null, otherWorkflows: [], nextNumber: null,
+      repository: null, groupChoice: { kind: "none", groups: [] }, plan: { kind: "unknown", why: "not asked" }
+    };
+
+    const { teams, activeId } = await loadTeams();
+    const team = teams.find((t) => t.id === input.teamId);
+    if (!team) throw new StopError("The chosen team is no longer in Apple's list. Close this form and start again.");
+    // TestFlight data is answered for the team the website shows, not for the one in this form.
+    if (activeId !== team.id) {
+      throw new StopError(`App Store Connect is showing another team. Switch to “${team.name}” in the menu at the top right of the website, then check again.`);
+    }
+
+    state.app = await reader.findApp(team.id, bundleId);
+    if (state.app) {
+      state.appId = await reader.appStoreId(bundleId);
+      if (!state.appId) throw new StopError("Xcode Cloud knows this app, but the app list of App Store Connect does not show it. Make sure the website shows the right team.");
+      state.highest = await highestOf(state.appId);
+
+      const found = findProduct(await reader.products(team.id), state.app);
+      if (found.kind === "found") {
+        state.product = { id: found.id, linked: found.linked };
+        const w = await findWorkflow(team.id, found.id);
+        state.workflow = w.workflow;
+        state.foreign = w.foreign;
+        state.otherWorkflows = w.others;
+        // Whether an unlinked product answers this is not known, and nothing needs it yet.
+        if (found.linked) state.nextNumber = await reader.nextNumber(team.id, found.id);
+        const repos = await reader.productRepositories(team.id, found.id);
+        const matches = repos.map((r) => repositoryMatch(r, owner));
+        state.repository = matches.includes("match") ? "match" : matches.includes("other") ? "other" : "unknown";
+      } else if (found.kind !== "none") {
+        state.productProblem = found.kind;
+      }
+
+      const repo = await reader.repository(team.id, cloneUrl(owner));
+      state.handle = repo.handle;
+      state.connected = repo.handle !== null;
+      state.connectDetail = repo.detail;
+      state.provider = repo.provider;
+      if (state.connected && !state.product && !state.productProblem) state.issues = await reader.preflightIssues(team.id, cloneUrl(owner));
+      state.groupChoice = chooseGroups(await reader.internalGroups(state.appId), input.groupId);
+    }
+
+    if (plan) state.plan = plan;
+    else state.plan = input.manual ? manualPlan({ owner, branch, ...input.manual }) : planBranch(await github.branchFacts(owner, branch));
+    return state;
+  }
+
+  const connectAddress = (state) => reader.connectAddress(state.input.teamId, cloneUrl(state.input.owner), state.provider);
+
+  // Reads everything again and goes on only if the button would still do what the user was shown.
+  async function confirmUnchanged(shown, input, action) {
+    const fresh = await check(input, action === "setup" ? shown.plan : null);
+    const view = (s) => JSON.stringify([assess(s)[action], s.plan, s.app, s.product, s.workflow?.id, s.groupChoice]);
+    if (!assess(fresh)[action] || view(fresh) !== view(shown)) throw changed("Something is different from the last check.");
+    return fresh;
+  }
+
+  async function raiseNumber(team, product, appId) {
+    const wanted = nextBuildNumber(await highestOf(appId), await reader.nextNumber(team, product));
+    if (wanted === null) return;
+    await writer.setNextNumber(team, product, wanted);
+    if ((await reader.nextNumber(team, product)) < wanted) throw changed("Apple did not keep the new build number.");
+  }
+
+  async function setUp(shown, groupId, progress = () => {}) {
+    const input = { ...shown.input, groupId };
+    const state = await confirmUnchanged(shown, input, "setup");
+    if (assess(state).askGroup) throw new StopError("Pick a TestFlight group first.");
+    const team = input.teamId;
+    const groupIds = state.groupChoice.groups.map((g) => g.id);
+    let product = state.product?.id ?? null;
+    let workflow = state.workflow?.id ?? null;
+
+    const freshContent = async () => {
+      const w = await findWorkflow(team, product);
+      if (w.workflow || w.foreign) throw changed(`A workflow named “${CONFIG.workflowName}” has appeared.`);
+      const repos = await reader.productRepositories(team, product);
+      const own = repos.filter((r) => repositoryMatch(r, input.owner) === "match");
+      const repo = repos.length === 1 ? repos[0] : own.length === 1 ? own[0] : null;
+      if (!repo) throw changed("Apple does not name the repository for this app yet.");
+      if (repositoryMatch(repo, input.owner) === "other") throw changed("Xcode Cloud is connected to another repository.");
+      return newWorkflow({ repoId: repo.repo.id, ...(await reader.defaultVersions(team)), uuid });
+    };
+    const checkGroups = async () => {
+      const now = (await reader.internalGroups(state.appId)).map((g) => g.id);
+      if (!groupIds.length || !groupIds.every((g) => now.includes(g))) throw changed("The TestFlight group is no longer there.");
+    };
+
+    const run = {
+      "create-product": async () => {
+        product = await writer.createProduct(team, { handle: state.handle, name: state.app.name });
+      },
+      // Building first, then the app, then archiving is the order Xcode uses. Whether it is needed is not known.
+      "create-build-workflow": async () => {
+        const content = await freshContent();
+        workflow = uuid();
+        await writer.putWorkflow(team, product, workflow, content);
+      },
+      "link-app": async () => {
+        const now = (await reader.products(team)).find((p) => p.id === product);
+        if (!now) throw changed("Apple does not list the new Xcode Cloud entry yet.");
+        if (now.bundle_id || now.app_id) throw changed("The Xcode Cloud entry is already connected to an app.");
+        await ownWorkflow(team, product, workflow);
+        await writer.linkApp(team, product, state.app);
+        const after = (await reader.products(team)).find((p) => p.id === product);
+        if (after?.bundle_id !== state.app.bundleId) throw changed("Apple does not show the app as connected yet.");
+      },
+      "set-build-number": () => raiseNumber(team, product, state.appId),
+      "create-workflow": async () => {
+        const content = await freshContent();
+        await checkGroups();
+        workflow = uuid();
+        await writer.putWorkflow(team, product, workflow, withGroups(toArchive(content), groupIds, uuid));
+      },
+      "archive-workflow": async () => {
+        const { content, stage } = await ownWorkflow(team, product, workflow);
+        if (stage !== "build") throw changed("The workflow was changed in the meantime.");
+        await writer.putWorkflow(team, product, workflow, toArchive(content));
+      },
+      "add-group": async () => {
+        await checkGroups();
+        const { content, stage, hasGroup } = await ownWorkflow(team, product, workflow);
+        if (stage !== "archive" || hasGroup) throw changed("The workflow was changed in the meantime.");
+        await writer.putWorkflow(team, product, workflow, withGroups(content, groupIds, uuid));
+      }
+    };
+
+    for (const step of assess(state).setup) {
+      await run[step]();
+      progress(stepText(step, state));
+    }
+    const end = await ownWorkflow(team, product, workflow);
+    if (end.stage !== "archive" || !end.hasGroup) throw changed("Apple accepted the setup, but the workflow does not look finished.");
+  }
+
+  async function startBuild(shown, progress = () => {}) {
+    const state = await confirmUnchanged(shown, shown.input, "start");
+    const { input, plan } = state;
+    const team = input.teamId;
+    const product = state.product.id;
+    const workflow = state.workflow.id;
+    if (!isBuildable(plan)) throw changed("This branch cannot be built.");
+
+    const run = {
+      "set-variables": async () => {
+        const { content } = await ownWorkflow(team, product, workflow);
+        await writer.putWorkflow(team, product, workflow, withVariables(content, plan.variables, uuid));
+      },
+      "set-build-number": () => raiseNumber(team, product, state.appId),
+      "start-build": async () => {
+        // A build uses what the workflow holds, so the saved choice is confirmed right before the start.
+        const { content, stage, hasGroup } = await ownWorkflow(team, product, workflow);
+        if (stage !== "archive" || !hasGroup || content.disabled) throw changed("The workflow was changed in the meantime.");
+        if (!variablesMatch(content, plan.variables)) throw changed("The workflow does not hold the branch choice you were shown. No build was started.");
+        await writer.startBuild(team, product, uuid(), workflow, plan.startBranch);
+      }
+    };
+    for (const step of assess(state).start) {
+      await run[step]();
+      progress(stepText(step, state));
+    }
+  }
+
+  return { loadTeams, check, connectAddress, setUp, startBuild };
+}

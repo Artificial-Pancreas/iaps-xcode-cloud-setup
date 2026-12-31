@@ -1,0 +1,363 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { createApple, isWrite } from "../src/apple.js";
+import { createFlow } from "../src/flow.js";
+import { assess, stepText } from "../src/plan.js";
+import { BUNDLE, GROUP, OWNER, PRODUCT, TEAM, fakeWorld, finishedWorkflow, input, readyWorld, uuids } from "./fake.mjs";
+
+const flowOf = (world, timeoutMs = 2000) => createFlow({ fetch: world.fetch, uuid: uuids(), timeoutMs });
+const checked = async (world, more) => {
+  const flow = flowOf(world);
+  const state = await flow.check(input(more));
+  return { flow, state, view: assess(state) };
+};
+const flows = (world) => world.workflows[PRODUCT];
+const FULL = ["create-product", "create-build-workflow", "link-app", "set-build-number", "archive-workflow", "add-group"];
+
+/* ---- Check ---- */
+
+test("Check: nothing set up", async () => {
+  const world = fakeWorld();
+  const { view, state } = await checked(world);
+  assert.deepEqual(view.setup, FULL);
+  assert.equal(view.start, null);
+  assert.equal(view.connect, false);
+  assert.match(view.facts.join(" "), /Highest build in TestFlight: 12\./);
+  assert.match(view.facts.join(" "), /not set up/);
+  assert.match(view.build, /branch “main” of sample-user\/iAPS.*starts on your branch “dev”/);
+  view.setup.forEach((s) => assert.ok(stepText(s, state)));
+  assert.deepEqual(world.writes(), []);
+});
+
+test("Check: product but no workflow of ours", async () => {
+  const world = readyWorld();
+  delete flows(world)["flow-1"];
+  const { view } = await checked(world);
+  assert.deepEqual(view.setup, ["create-workflow"]);
+  assert.match(view.notes.join(" "), /Someone else's/);
+  assert.deepEqual(world.writes(), []);
+});
+
+test("Check: fully set up", async () => {
+  const world = readyWorld({}, { fork: { main: true, dev: true } });
+  const { view } = await checked(world);
+  assert.equal(view.setup, null);
+  assert.deepEqual(view.start, ["start-build"]);
+  assert.deepEqual(view.blockers, []);
+  assert.deepEqual(world.writes(), []);
+});
+
+test("Check: same-named workflow made by someone else", async () => {
+  for (const other of [{ container_file_path: "Other.xcodeproj" }, { description: "mine" }]) {
+    const world = readyWorld(other);
+    const { view, flow, state } = await checked(world);
+    assert.match(view.blockers.join(" "), /would not have made/);
+    assert.deepEqual([view.setup, view.start, view.connect], [null, null, false]);
+    await assert.rejects(flow.setUp(state, null));
+    await assert.rejects(flow.startBuild(state));
+    assert.deepEqual(world.writes(), []);
+  }
+});
+
+test("Check: GitHub not connected, then connected", async () => {
+  const world = fakeWorld({ connected: false });
+  const { flow, state, view } = await checked(world);
+  assert.equal(view.connect, true);
+  assert.deepEqual([view.setup, view.start], [null, null]);
+  assert.equal(await flow.connectAddress(state), "https://github.com/apps/sample");
+  const asked = world.log.at(-1).query;
+  assert.equal(asked.get("git_clone_url"), `https://github.com/${OWNER}/iAPS.git`);
+  assert.equal(asked.get("desired_permissions"), "admin");
+  assert.equal(asked.get("provider"), "github");
+  world.connected = true;
+  assert.deepEqual(assess(await flow.check(input())).setup, FULL);
+  assert.deepEqual(world.writes(), []);
+});
+
+test("Check: other forms of not connected; server faults stop", async () => {
+  const answer = (status, body) => (e, reply) => e.path.endsWith("scm-repositories") && reply(status, body);
+  for (const [status, body] of [[200, []], [404, "no"], [422, "no"]]) {
+    const { view } = await checked(fakeWorld({ override: answer(status, body) }));
+    assert.equal(view.connect, true, `${status}`);
+  }
+  for (const status of [401, 403, 500]) await assert.rejects(checked(fakeWorld({ override: answer(status, "no") })), { status });
+});
+
+test("Check: Apple's preflight refuses", async () => {
+  const { view } = await checked(fakeWorld({ issues: [{ odd: "thing" }] }));
+  assert.match(view.blockers.join(" "), /\{"odd":"thing"\}/);
+  assert.equal(view.setup, null);
+});
+
+test("Check: no such app, wrong team, other repository, switched off, no group", async () => {
+  assert.match((await checked(fakeWorld(), { bundleId: "a.b" })).view.blockers.join(" "), /no app with the bundle id a\.b/);
+  await assert.rejects(checked(fakeWorld({ active: "another" })), /showing another team/);
+  assert.match((await checked(readyWorld({}, { repoUrl: "https://github.com/else/iAPS" }))).view.blockers.join(" "), /another repository/);
+  assert.match((await checked(readyWorld({}, { repoUrl: null }))).view.notes.join(" "), /does not show which repository/);
+  assert.match((await checked(readyWorld({ disabled: true }))).view.blockers.join(" "), /switched off/);
+  assert.match((await checked(fakeWorld({ groups: [] }))).view.blockers.join(" "), /no internal TestFlight group/);
+});
+
+test("Check sends Apple's headers and cookies to Apple only", async () => {
+  const world = fakeWorld();
+  await checked(world);
+  assert.deepEqual([...new Set(world.log.map((e) => e.host))].sort(), ["api.github.com", "appstoreconnect.apple.com"]);
+  for (const e of world.log) {
+    const isApple = e.host !== "api.github.com";
+    assert.equal(e.init.credentials, isApple ? "same-origin" : "omit");
+    assert.equal(e.init.headers["X-Requested-With"], isApple ? "XMLHttpRequest" : undefined);
+  }
+});
+
+test("Check cannot write: the reading client refuses", async () => {
+  const world = readyWorld();
+  const reader = createApple({ fetch: world.fetch });
+  const calls = [
+    () => reader.createProduct(TEAM, {}), () => reader.putWorkflow(TEAM, PRODUCT, "w", {}), () => reader.linkApp(TEAM, PRODUCT, {}),
+    () => reader.setNextNumber(TEAM, PRODUCT, 5), () => reader.startBuild(TEAM, PRODUCT, "b", "w", "dev")
+  ];
+  for (const c of calls) await assert.rejects(c(), /only reading/);
+  assert.equal(world.log.length, 0);
+  assert.equal(isWrite("DELETE", "/x"), true);
+  assert.equal(isWrite("POST", "/x"), true);
+});
+
+/* ---- plan from GitHub ---- */
+
+test("branch plan from GitHub answers", async () => {
+  const of = async (branch, more = {}) => (await checked(fakeWorld(more), { branch })).state.plan;
+  assert.equal((await of("dev")).kind, "direct");
+  assert.equal((await of("main")).startBranch, "dev");
+  assert.deepEqual((await of("special")).variables, { IAPS_BRANCH: "special", IAPS_REPOSITORY: "Artificial-Pancreas/iAPS" });
+  assert.equal((await of("nowhere")).kind, "no-branch");
+  assert.equal((await of("main", { fork: { main: false, dev: false } })).kind, "no-script");
+  assert.equal((await of("main", { fork: { main: false, zeta: true, alpha: true } })).startBranch, "alpha");
+  assert.equal((await of("main", { fork: { main: false, zeta: true } })).startBranch, "zeta");
+  assert.equal((await of("main", { fork: null })).kind, "no-fork");
+  assert.equal((await of("a/b", { fork: { "a/b": true } })).kind, "direct");
+  // A tag or commit can answer to `ref`, but only a branch can be started.
+  assert.equal((await of("v1", { fork: { dev: true } })).kind, "no-branch");
+  const many = Object.fromEntries(Array.from({ length: 130 }, (_, i) => [`b${i}`, false]));
+  assert.equal((await of("b0", { fork: many })).kind, "unknown");
+  assert.equal((await of("b0", { fork: { ...many, dev: true } })).startBranch, "dev");
+});
+
+test("GitHub unavailable: unknown, then the user's own words", async () => {
+  for (const override of [
+    (e, reply) => e.host === "api.github.com" && reply(403, "limit"),
+    (e) => { if (e.host === "api.github.com") throw new TypeError("blocked"); }
+  ]) {
+    const world = readyWorld({}, { override });
+    const { view, flow } = await checked(world);
+    assert.equal(view.start, null);
+    assert.equal(view.askManual, true);
+    assert.match(view.build, /could not be asked/);
+    const state = await flow.check(input({ manual: { startBranch: "dev", fromUpstream: false } }));
+    assert.deepEqual(assess(state).start, ["set-variables", "start-build"]);
+    assert.match(assess(state).notes.join(" "), /nothing has confirmed it/);
+    await flow.startBuild(state);
+    assert.equal(world.builds[0].branchName, "dev");
+  }
+});
+
+/* ---- Set up ---- */
+
+test("Set up from nothing: order and bodies", async () => {
+  const world = fakeWorld();
+  const { flow, state } = await checked(world);
+  const done = [];
+  await flow.setUp(state, null, (t) => done.push(t));
+  assert.deepEqual(world.writeNames(), [
+    "POST onboard-target",
+    "PUT products/*/workflows-v15/*",
+    "PUT targets/*/distribution-setup",
+    "PUT products/*/next-build-number",
+    "PUT products/*/workflows-v15/*",
+    "PUT products/*/workflows-v15/*"
+  ]);
+  const w = world.writes();
+  assert.deepEqual(w[0].body, {
+    repo_handle: { opaque: ["x", 1] }, project_name: "Sample iAPS", target_name: "Sample iAPS", target_type: "app",
+    deployment_target: "17.0", device_families: ["iPhone"], product_creation_entry_point: "report_navigator"
+  });
+  assert.equal(w[1].body.content, undefined);
+  assert.equal(w[1].body.actions[0].action_type, "build");
+  assert.deepEqual(w[1].body.actions[0].archive_config, { distribution_type: "none" });
+  assert.deepEqual(w[1].body.xcode_version, { kind: "latest" });
+  assert.deepEqual(w[2].body, { app_name: "Sample iAPS", bundle_id: BUNDLE, primary_locale: "en-US", sku: "sku-1" });
+  assert.equal(w[3].query.get("next_build_number"), "13");
+  assert.equal(w[3].body, undefined);
+  assert.equal(w[4].body.actions[0].action_type, "archive");
+  assert.equal(w[4].body.actions[0].id, w[1].body.actions[0].id);
+  assert.deepEqual(w[4].body.post_actions, []);
+  assert.deepEqual(w[5].body.post_actions[0].deployment_config, {
+    archive_action_id: w[1].body.actions[0].id, testflight_deployment_ids: { beta_group_ids: [GROUP], beta_tester_ids: [] }
+  });
+  assert.equal(new Set([w[1].path, w[4].path, w[5].path]).size, 1);
+  assert.equal(done.length, 6);
+  const after = assess(await flow.check(input()));
+  assert.equal(after.setup, null);
+  assert.deepEqual(after.start, ["set-variables", "start-build"]);
+});
+
+test("Set up beside other workflows leaves them alone", async () => {
+  const world = readyWorld({}, { nextNumber: 1 });
+  delete flows(world)["flow-1"];
+  const before = structuredClone(flows(world)["flow-2"]);
+  const { flow, state, view } = await checked(world);
+  assert.deepEqual(view.setup, ["set-build-number", "create-workflow"]);
+  await flow.setUp(state, null);
+  assert.deepEqual(world.writeNames(), ["PUT products/*/next-build-number", "PUT products/*/workflows-v15/*"]);
+  assert.deepEqual(flows(world)["flow-2"], before);
+  assert.equal(Object.keys(flows(world)).length, 2);
+});
+
+test("Set up continues after stopping at any write, without a second product or workflow", async () => {
+  for (let stopAt = 0; stopAt < 6; stopAt++) {
+    const world = fakeWorld();
+    let n = 0;
+    world.override = (e, reply) => (e.method === "PUT" || e.path.endsWith("onboard-target")) && n++ === stopAt && reply(500, "fault");
+    const { flow, state } = await checked(world);
+    await assert.rejects(flow.setUp(state, null), { status: 500, maybeApplied: true });
+    assert.equal(world.writes().length, stopAt + 1, "nothing is written after the fault");
+    world.override = null;
+    const again = await flow.check(input());
+    assert.deepEqual(assess(again).setup.filter((s) => !FULL.includes(s)), []);
+    await flow.setUp(again, null);
+    assert.equal(world.products.length, 1);
+    assert.equal(Object.keys(flows(world)).length, 1);
+    assert.equal(assess(await flow.check(input())).setup, null);
+  }
+});
+
+test("Set up stops when things changed since Check", async () => {
+  const world = fakeWorld();
+  const { flow, state } = await checked(world);
+  world.products.push({ id: PRODUCT, name: "Sample iAPS" });
+  world.workflows[PRODUCT] = {};
+  await assert.rejects(flow.setUp(state, null), /different from the last check/);
+  assert.deepEqual(world.writes(), []);
+});
+
+test("Set up: several unmarked groups need a choice", async () => {
+  const g = (id) => ({ id, attributes: { name: id, isInternalGroup: true, hasAccessToAllBuilds: false } });
+  const world = fakeWorld({ groups: [g("g1"), g("g2"), { id: "ext", attributes: { name: "ext", isInternalGroup: false } }] });
+  const { flow, state, view } = await checked(world);
+  assert.equal(view.askGroup, true);
+  assert.deepEqual(state.groupChoice.groups.map((x) => x.id), ["g1", "g2"]);
+  await assert.rejects(flow.setUp(state, null), /Pick a TestFlight group/);
+  assert.deepEqual(world.writes(), []);
+  await flow.setUp({ ...state, groupChoice: { kind: "chosen", groups: [state.groupChoice.groups[1]] } }, "g2");
+  assert.deepEqual(world.writes().at(-1).body.post_actions[0].deployment_config.testflight_deployment_ids.beta_group_ids, ["g2"]);
+});
+
+test("Build number: not written when it would be 1 or is already high enough", async () => {
+  for (const more of [{ versions: [] }, { nextNumber: 50 }]) {
+    const world = fakeWorld(more);
+    const { flow, state } = await checked(world);
+    await flow.setUp(state, null);
+    assert.ok(!world.writeNames().some((w) => w.includes("next-build-number")));
+  }
+});
+
+/* ---- Start ---- */
+
+test("Start directly: old choice is removed first", async () => {
+  const kept = { id: "k", name: "OTHER", value: { redacted_value: "" } };
+  const world = readyWorld({ extra: 1, environment_variables: [kept, { id: "b", name: "IAPS_BRANCH", value: { plaintext: "old" } }, { id: "r", name: "IAPS_REPOSITORY", value: { plaintext: "a/b" } }] });
+  const { flow, state, view } = await checked(world, { branch: "dev" });
+  assert.deepEqual(view.start, ["set-variables", "start-build"]);
+  await flow.startBuild(state);
+  assert.deepEqual(world.writeNames(), ["PUT products/*/workflows-v15/flow-1", "PUT products/*/builds/*"]);
+  assert.deepEqual(world.writes()[0].body, finishedWorkflow({ extra: 1, environment_variables: [kept] }));
+  assert.deepEqual(world.builds, [{ workflowID: "flow-1", branchName: "dev", clean: true }]);
+});
+
+test("Start through another branch, with the number raised", async () => {
+  const world = readyWorld({}, { nextNumber: 5 });
+  const { flow, state, view } = await checked(world, { branch: "special" });
+  assert.deepEqual(view.start, ["set-variables", "set-build-number", "start-build"]);
+  await flow.startBuild(state);
+  assert.deepEqual(world.writes()[0].body.environment_variables.map((v) => [v.name, v.value.plaintext]), [["IAPS_BRANCH", "special"], ["IAPS_REPOSITORY", "Artificial-Pancreas/iAPS"]]);
+  assert.equal(world.nextNumber, 13);
+  assert.equal(world.builds[0].branchName, "dev");
+});
+
+test("Start stops if the saved choice did not hold or the plan changed", async () => {
+  const lost = readyWorld({}, { override: (e, reply) => e.method === "PUT" && e.path.includes("workflows-v15") && reply(200, "") });
+  const a = await checked(lost);
+  await assert.rejects(a.flow.startBuild(a.state), /No build was started/);
+  assert.deepEqual(lost.builds, []);
+
+  const moved = readyWorld();
+  const b = await checked(moved);
+  moved.fork.main = true;
+  await assert.rejects(b.flow.startBuild(b.state), /different from the last check/);
+  assert.deepEqual(moved.writes(), []);
+});
+
+/* ---- unexpected answers ---- */
+
+test("Check stops at any unexpected answer from Apple", async () => {
+  const bad = {
+    "/ci/api/teams-v2": { items: [] },
+    "/olympus/v1/session": {},
+    "/apps/find": { name: "x" },
+    "/iris/v1/apps": {},
+    "/iris/v1/builds": { data: [{ attributes: { version: "abc" } }] },
+    "/iris/v1/betaGroups": { data: [{}] },
+    "/products-v5": [],
+    "/workflows-v15": { items: [{ id: "x" }] },
+    "/workflows-v15/flow-1": { id: "flow-1", name: "not wrapped" },
+    "/next-build-number": { next_build_number: "13" },
+    "/repos-v2": {},
+    "/scm-repositories": {}
+  };
+  for (const [end, body] of Object.entries(bad)) {
+    for (const answer of [body, "<html>sign in</html>", ""]) {
+      const world = readyWorld({}, { override: (e, reply) => e.path.endsWith(end) && reply(200, answer) });
+      await assert.rejects(checked(world), { name: "StopError", status: 200 }, `${end} ${JSON.stringify(answer)}`);
+      assert.deepEqual(world.writes(), []);
+    }
+  }
+  const world = fakeWorld({ override: (e, reply) => e.path.endsWith("onboarding-preflight-v2") && reply(200, {}) });
+  await assert.rejects(checked(world), { status: 200 });
+});
+
+test("Set up stops at any unexpected answer and writes nothing more", async () => {
+  const cases = [
+    [(e) => e.path.endsWith("onboard-target"), 200, {}, 1],
+    [(e) => e.path.endsWith("onboard-target"), 200, "", 1],
+    [(e) => e.path.endsWith("onboard-target"), 403, "no", 1],
+    [(e) => e.path.endsWith("repos-v2"), 200, { primary_repos: [] }, 1],
+    [(e) => e.path.endsWith("configuration-options-v9"), 200, {}, 1],
+    [(e) => e.method === "PUT" && e.path.includes("workflows-v15"), 200, "<html>", 2],
+    [(e) => e.path.endsWith("distribution-setup"), 409, "no", 3],
+    [(e) => e.path.endsWith("distribution-setup"), 200, "", 3]
+  ];
+  for (const [hits, status, body, writes] of cases) {
+    const world = fakeWorld();
+    const { flow, state } = await checked(world);
+    world.override = (e, reply) => hits(e) && reply(status, body);
+    await assert.rejects(flow.setUp(state, null), { name: "StopError" });
+    assert.equal(world.writes().length, writes);
+  }
+});
+
+test("errors carry status, a short excerpt and whether a write may have happened", async () => {
+  const of = async (override, call) => {
+    const world = readyWorld({}, { override });
+    const api = createApple({ fetch: world.fetch, allowWrites: true, timeoutMs: 30 });
+    return call(api).then(() => null, (e) => e);
+  };
+  const put = (api) => api.setNextNumber(TEAM, PRODUCT, 5);
+  const long = await of((e, reply) => reply(500, "x".repeat(5000)), put);
+  assert.deepEqual([long.status, long.excerpt.length, long.maybeApplied], [500, 400, true]);
+  assert.equal((await of((e, reply) => reply(400, "no"), put)).maybeApplied, false);
+  assert.match((await of((e, reply) => reply(404, ""), (a) => a.products(TEAM))).message, /may have changed/);
+  assert.match((await of((e, reply) => reply(401, ""), (a) => a.products(TEAM))).message, /signed out/);
+  assert.match((await of((e, reply) => reply(200, "{}", { redirected: true }), put)).message, /another page/);
+  const hung = await of(() => new Promise(() => {}), put);
+  assert.match(hung.message, /no answer within/);
+  assert.equal(hung.maybeApplied, true);
+});
