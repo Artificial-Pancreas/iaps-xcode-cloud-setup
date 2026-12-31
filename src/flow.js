@@ -3,14 +3,14 @@ import { PATH_WORDS, StopError, createApple } from "./apple.js";
 import { createGitHub } from "./github.js";
 import { createJournal } from "./report.js";
 import {
-  accountMismatch, assess, chooseGroups, findProduct, highestBuild, isBuildable, manualPlan, newWorkflow, nextBuildNumber,
-  planBranch, recogniseWorkflow, repositoryMatch, stepText, toArchive, variablesMatch, withGroups, withVariables
+  accountMismatch, assess, chooseGroups, currentVariables, defaultBundleId, findProduct, highestBuild, isBuildable, manualPlan, newWorkflow, nextBuildNumber,
+  identifierVariable, planBranch, recogniseWorkflow, repositoryMatch, stepText, toArchive, variablesMatch, wantedVariables, withGroups, withVariables
 } from "./plan.js";
 
 const cloneUrl = (owner) => `https://github.com/${owner}/${CONFIG.repo}.git`;
 const changed = (what) => new StopError(`${what} Nothing more was changed. Press Check to see the current state.`);
 
-// input: { teamId, owner, branch, bundleId, groupId, manual: { startBranch, fromUpstream } | null }
+// input: { teamId, owner, branch, bundleId, savedBundleId, groupId, manual: { startBranch, fromUpstream } | null }
 export function createFlow({ fetch, uuid, timeoutMs }) {
   // Check and every lookup use a client that refuses to write.
   const journal = createJournal(PATH_WORDS);
@@ -63,7 +63,7 @@ export function createFlow({ fetch, uuid, timeoutMs }) {
   async function readState(input, plan = null) {
     const { owner, bundleId, branch } = input;
     const state = {
-      input, bundleId, branch, fork: `${owner}/${CONFIG.repo}`,
+      input, bundleId, identifier: null, existingId: null, branch, fork: `${owner}/${CONFIG.repo}`,
       app: null, appId: null, highest: 0, connected: false, connectDetail: null, handle: null, provider: null, link: null, ownerKind: null, issues: [],
       product: null, productProblem: null, workflow: null, foreign: null, otherWorkflows: [], nextNumber: null,
       repository: null, groupChoice: { kind: "none", groups: [] }, plan: { kind: "unknown", why: "not asked" }
@@ -77,7 +77,14 @@ export function createFlow({ fetch, uuid, timeoutMs }) {
       throw new StopError(`App Store Connect is showing another team. Switch to “${team.name}” in the menu at the top right of the website, then check again.`);
     }
 
+    state.identifier = identifierVariable(bundleId, team.appleId);
     state.app = await reader.findApp(team.id, bundleId);
+    if (!state.app) {
+      // The app the user means is probably the default one or the one used last time.
+      for (const other of new Set([defaultBundleId(team.appleId), input.savedBundleId])) {
+        if (other && other !== bundleId && !state.existingId && (await reader.findApp(team.id, other))) state.existingId = other;
+      }
+    }
     if (state.app) {
       state.appId = await reader.appStoreId(bundleId);
       if (!state.appId) throw new StopError("Xcode Cloud knows this app, but the app list of App Store Connect does not show it. Make sure the website shows the right team.");
@@ -125,7 +132,7 @@ export function createFlow({ fetch, uuid, timeoutMs }) {
   // Reads everything again and goes on only if the button would still do what the user was shown.
   async function confirmUnchanged(shown, input, action) {
     const fresh = await readState(input, action === "setup" ? shown.plan : null);
-    const view = (s) => JSON.stringify([assess(s)[action], s.plan, s.app, s.product, s.workflow?.id, s.groupChoice]);
+    const view = (s) => JSON.stringify([assess(s)[action], s.plan, s.app, s.product, s.workflow?.id, s.workflow && currentVariables(s.workflow.content), s.identifier, s.groupChoice]);
     if (!assess(fresh)[action] || view(fresh) !== view(shown)) throw changed("Something is different from the last check.");
     return fresh;
   }
@@ -170,7 +177,8 @@ export function createFlow({ fetch, uuid, timeoutMs }) {
       const repo = repos.length === 1 ? repos[0] : own.length === 1 ? own[0] : null;
       if (!repo) throw changed("Apple does not name the repository for this app yet.");
       if (repositoryMatch(repo, input.owner) === "other") throw changed("Xcode Cloud is connected to another repository.");
-      return newWorkflow({ repoId: repo.repo.id, ...(await reader.defaultVersions(team)), uuid });
+      const content = newWorkflow({ repoId: repo.repo.id, ...(await reader.defaultVersions(team)), uuid });
+      return withVariables(content, state.identifier, uuid);
     };
     const checkGroups = async () => {
       const now = (await reader.internalGroups(state.appId)).map((g) => g.id);
@@ -206,7 +214,7 @@ export function createFlow({ fetch, uuid, timeoutMs }) {
       "archive-workflow": async () => {
         const { content, stage } = await ownWorkflow(team, product, workflow);
         if (stage !== "build") throw changed("The workflow was changed in the meantime.");
-        await writer.putWorkflow(team, product, workflow, toArchive(content));
+        await writer.putWorkflow(team, product, workflow, withVariables(toArchive(content), state.identifier, uuid));
       },
       "add-group": async () => {
         await checkGroups();
@@ -233,14 +241,14 @@ export function createFlow({ fetch, uuid, timeoutMs }) {
     const run = {
       "set-variables": async () => {
         const { content } = await ownWorkflow(team, product, workflow);
-        await writer.putWorkflow(team, product, workflow, withVariables(content, plan.variables, uuid));
+        await writer.putWorkflow(team, product, workflow, withVariables(content, wantedVariables(state), uuid));
       },
       "set-build-number": () => raiseNumber(team, product, state.appId),
       "start-build": async () => {
         // A build uses what the workflow holds, so the saved choice is confirmed right before the start.
         const { content, stage, hasGroup } = await ownWorkflow(team, product, workflow);
         if (stage !== "archive" || !hasGroup || content.disabled) throw changed("The workflow was changed in the meantime.");
-        if (!variablesMatch(content, plan.variables)) throw changed("The workflow does not hold the branch choice you were shown. No build was started.");
+        if (!variablesMatch(content, wantedVariables(state))) throw changed("The workflow does not hold the branch or bundle id you were shown. No build was started.");
         await writer.startBuild(team, product, uuid(), workflow, plan.startBranch);
       }
     };

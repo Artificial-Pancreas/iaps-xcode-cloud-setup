@@ -32,7 +32,7 @@ node --test test/*.test.mjs
 
 The bookmark holds a shortened script (no comments and spaces, short names for variables), because browsers limit the length of a bookmark. The shortcut holds the readable one. The tests run both.
 
-Run the build after every change in `src/`; a test fails if `docs/` is out of date.
+Run the build after every change in `src/`, the guide included, and before the tests: the test "docs/ is up to date" compares the committed `docs/` with the source and fails until then. No other test reads `docs/`.
 
 The shortcut must be signed, which works only on a Mac with a network connection (`shortcuts sign --mode anyone`, which goes through Apple). The build opens the signed file and compares the script in it with the source. Signing gives a different file each time, so an unchanged shortcut is not signed again; `node build.mjs --resign` forces it. If signing fails, the build says so and ends with an error, the unsigned file stays in `build/` (ignored by git), and the guide page says that the shortcut is not available.
 
@@ -48,7 +48,7 @@ In the GitHub repository: Settings → Pages → Deploy from a branch → `main`
 - **Set up Xcode Cloud** creates the Xcode Cloud product if missing, creates or finishes the workflow `iAPS TestFlight`, and raises the next build number.
 - **Start a build** saves the branch choice in that workflow if it differs, raises the next build number if TestFlight has caught up, and starts the build.
 - Each step reads again what it depends on. If something differs from what Check showed, or an answer has an unexpected form, it stops. No write is repeated by itself, and there is no call that deletes anything.
-- Requests go only to `appstoreconnect.apple.com` and `api.github.com`. `localStorage` on Apple's site keeps the GitHub user name and the branch, nothing else.
+- Requests go only to `appstoreconnect.apple.com` and `api.github.com`. `localStorage` on Apple's site keeps the GitHub user name, the branch, and the bundle id of the app for each team (the key holds the team id), nothing else.
 
 ## Copy details
 
@@ -72,6 +72,20 @@ Apple links an Apple account to one GitHub account, and refuses the setup if tha
 
 In all cases the form shows how to link the right account. A setup that is already finished can still start builds.
 
+## Workflow variables
+
+The build script in iAPS reads three variables. The tool manages them in its workflow and leaves all others alone:
+
+| Variable | Set when | Otherwise |
+|---|---|---|
+| `IAPS_BRANCH` | The branch is built through another one | Removed |
+| `IAPS_REPOSITORY` | That branch comes from the original repository | Removed |
+| `APP_IDENTIFIER` | The bundle id in the form is not `ru.artpancreas.<team id>.FreeAPS` | Removed |
+
+`APP_IDENTIFIER` is written when the workflow is created. All three are compared and corrected by Start a build, and read back before the build is started.
+
+**Fault up to version 0.3.0:** the bundle id in the form was used to find and connect the app, but not passed to the build. For an app with another bundle id the build compiled with the default, the archive worked, and every export failed with "Automatic signing cannot update bundle identifier" and "No profiles for … were found". Since 0.3.1 the variable carries it. A workflow made by an older version is corrected by the next Start a build in the form; a build started on Apple's page before that still uses the default.
+
 ## Confirmed on a real account
 
 On 2026-12-31, with one account: iPhone, Safari, the shortcut, version 0.2.0, a public fork on a personal GitHub account.
@@ -81,6 +95,7 @@ On 2026-12-31, with one account: iPhone, Safari, the shortcut, version 0.2.0, a 
 - Apple refuses the product with "You must have Admin permission to the repository" when another GitHub account is linked, although `repo_handle`, preflight and connection status look fine. Revoking that account and connecting the right one solves it.
 - The whole order of writes in Set up is accepted.
 - Start a build is accepted, and the build starts.
+- The iAPS build script runs on Xcode Cloud, and the whole workspace archives there, in about 8 minutes. The export of that build failed because of the fault described above.
 
 The answers of the successful run were not recorded, so details about them stay in the list below.
 
@@ -90,8 +105,9 @@ Everything else about Apple comes from other people's work, most of it from one 
 
 | Subject | What the tool assumes |
 |---|---|
-| The build in the end | That it reaches TestFlight and the group, and installs over the existing app |
+| The build in the end | That the export succeeds with the right bundle id, and that the build reaches TestFlight and the group, and installs over the existing app |
 | Building through another branch | `IAPS_BRANCH` and `IAPS_REPOSITORY`. The confirmed build started directly from its branch |
+| `APP_IDENTIFIER` | That the build script in the branch that is started reads it, and that the export then succeeds. Not yet tried from this tool |
 | Fork of an organization | That Apple accepts a linked account that is an admin of the fork but not its owner |
 | Connect GitHub states | Only `setup_complete` and `needs_install` are known. The state after revoking is not |
 | Pages of Connect GitHub | Their names and order in the guide are partly general knowledge of GitHub |
@@ -109,7 +125,7 @@ Everything else about Apple comes from other people's work, most of it from one 
 | GitHub calls from Apple's page | Confirmed only for the shortcut in Safari. If blocked, the form asks the user which branch has the script |
 | Delays | After creating the product or linking the app, Apple may need time. The tool stops, and Check and Set up continue from there |
 | More than 200 uploads | Only the newest 200 are seen when looking for the highest number |
-| Bookmark | Not tried in any browser. Its length is about 56,000 characters; Firefox is believed to refuse bookmarks above 65,536 |
+| Bookmark | Not tried in any browser. Its length is about 58,600 characters; Firefox is believed to refuse bookmarks above 65,536 |
 
 There is no known way to read the progress of a build, so the tool only says where to look.
 
@@ -148,6 +164,7 @@ Ticked items were seen on 2026-12-31 under the conditions above. For the rest us
 - [ ] The request for the start: status and body. The build is on the branch the form named.
 - [ ] The build log shows the expected branch, repository and commit. Test all three cases: branch with the script, branch without it, branch only in the original repository.
 - [ ] After changing from the second case to the first, both variables are gone from the workflow.
+- [ ] With a bundle id other than the default: the workflow holds `APP_IDENTIFIER`, and the export succeeds.
 - [ ] The build number is above the last one, and the build reaches TestFlight and the group.
 - [ ] It installs over the existing app and keeps the settings.
 

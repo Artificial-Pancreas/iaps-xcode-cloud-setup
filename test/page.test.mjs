@@ -4,7 +4,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { test } from "node:test";
 import vm from "node:vm";
 import { SHORTCUT_FILE, bookmarkAddress, bookmarkScript, guide, plainBookmarkScript, plist, shortcut, shortcutHash, shortcutScript } from "../build.mjs";
-import { APPLE_ID, BUNDLE, OWNER, PRODUCT, REFUSAL, TEAM, fakePage, fakeWorld, readyWorld, settle, uuids } from "./fake.mjs";
+import { APPLE_ID, BUNDLE, CUSTOM, OWNER, PRODUCT, REFUSAL, TEAM, fakePage, fakeWorld, readyWorld, settle, uuids } from "./fake.mjs";
 
 const HOST = "iaps-xcode-cloud-form";
 
@@ -46,7 +46,7 @@ test("the form: check, set up, start", async () => {
   assert.equal(p.find("start"), null);
   assert.match(p.root().words, /If Apple refuses your fork: connect GitHub again/);
   assert.deepEqual(world.writes(), []);
-  assert.deepEqual(p.page.stored, { "iaps-xcode-cloud.owner": OWNER, "iaps-xcode-cloud.branch": "main" });
+  assert.deepEqual(p.page.stored, { "iaps-xcode-cloud.owner": OWNER, "iaps-xcode-cloud.branch": "main", [`iaps-xcode-cloud.bundle.${APPLE_ID}`]: BUNDLE });
 
   await p.click("setup");
   assert.equal(world.writes().length, 6);
@@ -57,6 +57,36 @@ test("the form: check, set up, start", async () => {
   assert.deepEqual(world.builds.map((b) => b.branchName), ["dev"]);
   assert.match(p.root().words, /Apple accepted the build request/);
   assert.equal(p.find("start"), null);
+});
+
+test("the form: another bundle id is shown, carried to the build, and remembered", async () => {
+  const world = fakeWorld({ app: { name: "Sample iAPS", bundle_id: CUSTOM, primary_locale: "en-US", sku: "sku-1" } });
+  const p = await open(world);
+  p.find("owner").value = OWNER;
+  await p.click("check");
+  assert.match(p.root().words, /no app with the bundle id ru\.artpancreas/);
+  const key = `iaps-xcode-cloud.bundle.${APPLE_ID}`;
+  assert.equal(p.page.stored[key], undefined);
+  p.find("bundle").value = CUSTOM;
+  p.find("bundle").fire("input");
+  await p.click("check");
+  assert.equal(p.page.stored[key], CUSTOM);
+  assert.match(p.find("plan").words, new RegExp(`bundle id ${CUSTOM}.*APP_IDENTIFIER`));
+  await p.click("setup");
+  await p.click("start");
+  assert.equal(world.builds.length, 1);
+  assert.equal(p.find("report").value.includes(APPLE_ID), false);
+
+  p.find("close").click();
+  p.run();
+  await p.idle();
+  assert.equal(p.find("bundle").value, CUSTOM);
+  // The default typed by mistake: the remembered one is named.
+  p.find("bundle").value = BUNDLE;
+  p.find("bundle").fire("input");
+  await p.click("check");
+  assert.match(p.root().words, new RegExp(`It does have ${CUSTOM}`));
+  assert.equal(p.page.stored[key], CUSTOM);
 });
 
 test("the form: editing a field withdraws the buttons", async () => {
@@ -265,11 +295,13 @@ test("the bookmark address decodes to the script", () => {
   assert.ok(address.length < 60000);
 });
 
-test("docs/ matches the source", () => {
+// Guards the published files, so it needs a build after every change in src/. No other test reads docs/.
+test("docs/ is up to date (run node build.mjs first)", () => {
   const signed = existsSync(new URL(`../docs/${SHORTCUT_FILE}`, import.meta.url));
   const read = (f) => readFileSync(new URL(`../docs/${f}`, import.meta.url), "utf8");
-  assert.equal(read("index.html"), guide(signed), "run node build.mjs");
-  if (signed) assert.equal(read("shortcut.sha256").trim(), shortcutHash(), "run node build.mjs");
+  const stale = "docs/ is older than src/. Run node build.mjs, then the tests again.";
+  assert.ok(read("index.html") === guide(signed), stale);
+  if (signed) assert.ok(read("shortcut.sha256").trim() === shortcutHash(), stale);
 });
 
 test("no test data or address of ours in the scripts", () => {

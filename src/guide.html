@@ -36,7 +36,7 @@ li { margin: 6px 0; }
 <li><strong>Update your fork.</strong> On GitHub open your fork, choose the branch <code>dev</code>, press <em>Sync fork</em>. The build script for Xcode Cloud is in that branch.</li>
 <li><strong>Turn off the GitHub build.</strong> In your fork open <em>Actions</em>, pick the build workflow, press <em>···</em>, then <em>Disable workflow</em>. Otherwise both services upload builds and their numbers get mixed up.</li>
 <li><strong>Turn off Automatic Updates</strong> for iAPS in the TestFlight app, so that you decide when a new build is installed.</li>
-<li><strong>Check the app identifier.</strong> On <a href="https://developer.apple.com/account/resources/identifiers/list">developer.apple.com</a> open <em>Identifiers</em>, then the one that ends in <code>.FreeAPS</code>. <em>App Groups</em>, <em>HealthKit</em>, <em>NFC Tag Reading</em> and <em>Time Sensitive Notifications</em> must be ticked. Tick what is missing and save. Xcode Cloud cannot turn on Time Sensitive Notifications itself, and the build fails without it.</li>
+<li><strong>Check the app identifier.</strong> On <a href="https://developer.apple.com/account/resources/identifiers/list">developer.apple.com</a> open <em>Identifiers</em>, then the one your existing TestFlight app has. It ends in <code>.FreeAPS</code> for most people, and it may start with something other than <code>ru.</code>. The field <em>Bundle id</em> in the form must show exactly this identifier. <em>App Groups</em>, <em>HealthKit</em>, <em>NFC Tag Reading</em> and <em>Time Sensitive Notifications</em> must be ticked. Tick what is missing and save. Xcode Cloud cannot turn on Time Sensitive Notifications itself, and the build fails without it.</li>
 <li><strong>Look at the expiry date.</strong> A TestFlight build stops working 90 days after it was uploaded. Do not wait for the last day.</li>
 </ol>
 <div class="note"><strong>Install new builds over the app you have. Never delete iAPS first:</strong> deleting it removes your settings, history and the connection to your pump.</div>
@@ -76,6 +76,9 @@ Then return to the first tab, press Check, and read the part “GitHub and Apple
 <li><strong>Start a build.</strong> Read what will be built, then press the button. Follow the build in App Store Connect: your app, then the <em>Xcode Cloud</em> tab. When it is finished it appears in TestFlight.</li>
 </ol>
 
+<h2>The bundle id of your app</h2>
+<p>The form starts with the usual one, <code>ru.artpancreas.</code>, your team id and <code>.FreeAPS</code>. If your existing app has another one, enter it. The tool then saves it in the workflow, so that the build uses it too, and remembers it for the next time. In App Store Connect you find it under your app, <em>App Information</em>.</p>
+
 <h2>Choosing a branch</h2>
 <p>Type the branch you want in <em>Branch to build</em>. The usual one is <code>main</code>. Xcode Cloud can only start on a branch that has the iAPS build script. If yours does not, the build starts on another branch of your fork, normally <code>dev</code>, and the script switches to the branch you asked for. If your fork does not have the branch at all, it is taken from the original iAPS repository. The form tells you which code will be used before you start.</p>
 <p>The choice is saved in the workflow. It also applies to builds you start on Apple's own page, until you change it with this tool.</p>
@@ -108,7 +111,8 @@ Then return to the first tab, press Check, and read the part “GitHub and Apple
 <p>If Apple refused at the first step, nothing was created.</p>
 <h3>If the build fails at “Export archive”</h3>
 <p>The build compiles, then every <em>Export archive</em> step ends with “exit-code: 70”. The reason is in the build's logs: open the <em>Archive</em> action, then <em>Artifacts</em>, download <em>Logs</em>, and look at the end of <code>xcodebuild-export-archive.log</code>.</p>
-<p>The usual line is “Automatic signing cannot update your registered bundle identifier to enable Time Sensitive Notifications”. Tick that capability on the identifier, as described under <em>Before you start</em>, and start the build again. If the line names another capability, tick that one.</p>
+<p><strong>Look at the bundle id in that line first.</strong> If you do not recognise it, for example because it starts with <code>ru.</code> and your app does not, the field <em>Bundle id</em> in the form was left at the default. Run the form again, enter the identifier your existing TestFlight app has, press <em>Check</em>, read which bundle id the build will use, and start a new build.</p>
+<p>If the bundle id is yours, the usual line is “Automatic signing cannot update your registered bundle identifier to enable Time Sensitive Notifications”. Tick that capability on the identifier, as described under <em>Before you start</em>, and start the build again. If the line names another capability, tick that one.</p>
 <h3>Asking for help</h3>
 <p>After Check, and after any error, the form has a button <em>Copy details</em>. It copies a text with the tool version, the date, your browser, the steps, the address and result of each request to Apple, and Apple's answers about GitHub. Your GitHub name and the branch are readable. Team ids and names, emails, tokens and other ids are masked. Look through it, then send it to us. The tool sends nothing itself.</p>
 
@@ -116,7 +120,7 @@ Then return to the first tab, press Check, and read the part “GitHub and Apple
 <ul>
 <li>It runs in your own browser, using the App Store Connect page you are signed in to. It never sees your password.</li>
 <li>It talks only to App Store Connect and to GitHub's public site for programs. There is no server of ours, no statistics, no tracking.</li>
-<li>It remembers only your GitHub user name and the branch, in your browser.</li>
+<li>It remembers only your GitHub user name, the branch and the bundle id of your app, in your browser.</li>
 <li>It creates the Xcode Cloud entry for your app and one workflow, raises the next build number, and starts builds. Each only after you press a button that says so.</li>
 <li>It deletes nothing, creates no app, and leaves workflows it did not make alone.</li>
 <li>If Apple answers in a way it does not expect, it stops and shows you the answer.</li>

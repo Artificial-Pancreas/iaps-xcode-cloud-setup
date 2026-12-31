@@ -137,12 +137,20 @@ export function withVariables(content, wanted, uuid) {
   return { ...content, environment_variables: list };
 }
 
+// Without APP_IDENTIFIER the build script uses the default bundle id, whatever app the workflow belongs to.
+export const identifierVariable = (bundleId, appleTeamId) => ({
+  APP_IDENTIFIER: bundleId === defaultBundleId(appleTeamId) ? null : bundleId
+});
+
+// Everything the workflow must hold for the build that was shown.
+export const wantedVariables = (state) => ({ ...state.plan.variables, ...state.identifier });
+
 export function currentVariables(content) {
   const read = (name) => {
     const v = content.environment_variables.find((e) => e.name === name);
     return v ? (v.value?.plaintext ?? "(hidden)") : null;
   };
-  return { branch: read("IAPS_BRANCH"), repository: read("IAPS_REPOSITORY") };
+  return { branch: read("IAPS_BRANCH"), repository: read("IAPS_REPOSITORY"), identifier: read("APP_IDENTIFIER") };
 }
 
 /* ---- the workflow ---- */
@@ -301,9 +309,26 @@ export function setupSteps(state) {
 
 export function startSteps(state) {
   const steps = [];
-  if (!variablesMatch(state.workflow.content, state.plan.variables)) steps.push("set-variables");
+  if (!variablesMatch(state.workflow.content, wantedVariables(state))) steps.push("set-variables");
   if (nextBuildNumber(state.highest, state.nextNumber) !== null) steps.push("set-build-number");
   return [...steps, "start-build"];
+}
+
+// How the bundle id saved in the workflow would change, or null if it stays.
+function identifierChange(state) {
+  if (!state.workflow || variablesMatch(state.workflow.content, state.identifier)) return null;
+  const now = currentVariables(state.workflow.content).identifier;
+  const wanted = state.identifier.APP_IDENTIFIER;
+  if (!wanted) return `remove the bundle id ${now} saved in the workflow, so that the default ${state.bundleId} is used`;
+  return `save the bundle id ${wanted} in the workflow${now ? ` instead of ${now}` : ""}`;
+}
+
+const sentence = (s) => s[0].toUpperCase() + s.slice(1);
+
+export function identifierText(state) {
+  return state.identifier.APP_IDENTIFIER
+    ? `It gets the bundle id ${state.bundleId}. This is not the default of iAPS, so the workflow carries it in the variable APP_IDENTIFIER.`
+    : `It gets the bundle id ${state.bundleId}, the default of iAPS for your team. No variable is needed for it.`;
 }
 
 export function stepText(step, state) {
@@ -311,25 +336,35 @@ export function stepText(step, state) {
   const names = state.groupChoice.kind === "chosen" ? state.groupChoice.groups.map((g) => `“${g.name}”`).join(", ") : "";
   const group = names ? `the TestFlight group ${names}` : "the TestFlight group you pick below";
   const p = state.plan;
+  const custom = state.identifier.APP_IDENTIFIER;
+  const withId = custom ? `, with the bundle id ${custom} saved in it` : "";
+  const change = identifierChange(state);
   switch (step) {
     case "create-product":
       return `Turn on Xcode Cloud for “${state.app.name}” with the code in ${state.fork}`;
     case "create-build-workflow":
-      return `Add a workflow named “${CONFIG.workflowName}”, first in a form that only compiles`;
+      return `Add a workflow named “${CONFIG.workflowName}”, first in a form that only compiles${withId}`;
     case "link-app":
       return `Connect it to your existing app ${state.app.bundleId}`;
     case "set-build-number":
       return `Set the next build number to ${n}, because TestFlight already has ${state.highest}`;
     case "create-workflow":
-      return `Add a workflow named “${CONFIG.workflowName}” that builds for TestFlight, only when you ask, and sends builds to ${group}`;
+      return `Add a workflow named “${CONFIG.workflowName}” that builds for TestFlight, only when you ask, and sends builds to ${group}${withId}`;
     case "archive-workflow":
-      return `Switch that workflow to making TestFlight builds, only when you ask`;
+      return `Switch that workflow to making TestFlight builds, only when you ask${change ? `, and ${change}` : ""}`;
     case "add-group":
       return `Send its finished builds to ${group}`;
     case "set-variables":
-      return p.kind === "direct"
-        ? "Clear the branch choice saved in the workflow, so that the started branch itself is built"
-        : `Save the choice in the workflow: build “${p.codeBranch}” from ${p.codeRepo}`;
+      return sentence(
+        [
+          variablesMatch(state.workflow.content, p.variables)
+            ? null
+            : p.kind === "direct"
+              ? "clear the branch choice saved in the workflow, so that the started branch itself is built"
+              : `save the choice in the workflow: build “${p.codeBranch}” from ${p.codeRepo}`,
+          change
+        ].filter(Boolean).join("; ")
+      );
     case "start-build":
       return `Start a build from branch “${p.startBranch}” of ${state.fork}`;
   }
@@ -422,10 +457,11 @@ export function assess(state) {
   const { product, workflow, plan } = state;
 
   if (!state.app) {
-    blockers.push(`This team has no app with the bundle id ${state.bundleId}. This tool works only with an app you already build. If yours has another bundle id, correct it above.`);
+    blockers.push(`This team has no app with the bundle id ${state.bundleId}. ${state.existingId ? `It does have ${state.existingId}. If that is the app you use, enter it above and check again.` : "This tool works only with an app you already build. Enter the bundle id your app has in TestFlight; it may start with something other than “ru.”."}`);
     return out;
   }
-  facts.push(`App: ${state.app.name}. Highest build in TestFlight: ${state.highest || "none"}.`);
+  out.build += ` ${identifierText(state)}`;
+  facts.push(`App: ${state.app.name} (${state.bundleId}). Highest build in TestFlight: ${state.highest || "none"}.`);
   facts.push(
     state.connected
       ? `GitHub: Xcode Cloud can read ${state.fork}.`
@@ -451,7 +487,8 @@ export function assess(state) {
     const v = currentVariables(workflow.content);
     facts.push(
       `Workflow “${CONFIG.workflowName}”: ${workflow.stage === "archive" && workflow.hasGroup ? "ready" : "not finished"}. ` +
-        (v.branch ? `Saved choice: branch “${v.branch}” from ${v.repository ?? "your fork"}.` : v.repository ? `Saved repository without a branch: ${v.repository}.` : "No saved branch choice.")
+        (v.branch ? `Saved choice: branch “${v.branch}” from ${v.repository ?? "your fork"}.` : v.repository ? `Saved repository without a branch: ${v.repository}.` : "No saved branch choice.") +
+        (v.identifier ? ` Saved bundle id: ${v.identifier}.` : " No saved bundle id: the default is used.")
     );
     if (workflow.content.locked) notes.push("The workflow is locked: only an Admin or App Manager can change or start it.");
     if (!isEmpty(workflow.content.product_environment_variables)) notes.push("The workflow also uses shared variables. This tool does not read them.");

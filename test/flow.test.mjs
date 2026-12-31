@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { createApple, isRightsRefusal, isWrite } from "../src/apple.js";
 import { createFlow } from "../src/flow.js";
 import { accountHelp, assess, stepText } from "../src/plan.js";
-import { BUNDLE, GROUP, HANDLE, OWNER, PRODUCT, REFUSAL, TEAM, fakeWorld, finishedWorkflow, input, readyWorld, uuids } from "./fake.mjs";
+import { BUNDLE, CUSTOM, GROUP, HANDLE, OWNER, PRODUCT, REFUSAL, TEAM, fakeWorld, finishedWorkflow, input, readyWorld, uuids } from "./fake.mjs";
 
 const flowOf = (world, timeoutMs = 2000) => createFlow({ fetch: world.fetch, uuid: uuids(), timeoutMs });
 const checked = async (world, more) => {
@@ -417,6 +417,95 @@ test("Start stops if the saved choice did not hold or the plan changed", async (
   moved.fork.main = true;
   await assert.rejects(b.flow.startBuild(b.state), /different from the last check/);
   assert.deepEqual(moved.writes(), []);
+});
+
+/* ---- bundle id ---- */
+
+const customApp = { app: { name: "Sample iAPS", bundle_id: CUSTOM, primary_locale: "en-US", sku: "sku-1" } };
+const customReady = (workflow = {}) => readyWorld(workflow, { ...customApp, products: [{ id: PRODUCT, name: "Sample iAPS", bundle_id: CUSTOM, app_id: "901" }] });
+const appId = (value) => ({ id: "a", name: "APP_IDENTIFIER", value: { plaintext: value } });
+const mine = { bundleId: CUSTOM, branch: "dev" };
+const read = (content) => content.environment_variables.map((v) => [v.name, v.value.plaintext]);
+
+test("default bundle id: no variable", async () => {
+  const world = fakeWorld();
+  const { flow, state, view } = await checked(world);
+  assert.match(view.build, /the default of iAPS for your team/);
+  await flow.setUp(state, null);
+  for (const w of world.writes().filter((e) => e.path.includes("workflows-v15"))) assert.deepEqual(read(w.body), []);
+});
+
+test("another bundle id: in the workflow from the first write", async () => {
+  const world = fakeWorld(customApp);
+  const { flow, state, view } = await checked(world, mine);
+  assert.match(view.build, /bundle id eu\.artpancreas\.ABCDE12345\.FreeAPS.*APP_IDENTIFIER/);
+  assert.match(stepText("create-build-workflow", state), new RegExp(CUSTOM));
+  await flow.setUp(state, null);
+  const saved = world.writes().filter((e) => e.path.includes("workflows-v15"));
+  assert.equal(saved.length, 3);
+  for (const w of saved) assert.deepEqual(read(w.body), [["APP_IDENTIFIER", CUSTOM]]);
+  assert.deepEqual(assess(await flow.check(input(mine))).start, ["start-build"]);
+
+  const linked = customReady();
+  delete flows(linked)["flow-1"];
+  const b = await checked(linked, mine);
+  await b.flow.setUp(b.state, null);
+  assert.deepEqual(read(linked.writes()[0].body), [["APP_IDENTIFIER", CUSTOM]]);
+});
+
+test("another bundle id: a workflow of an older version is corrected before the build", async () => {
+  const world = customReady();
+  const { flow, state, view } = await checked(world, mine);
+  assert.deepEqual(view.start, ["set-variables", "start-build"]);
+  assert.equal(stepText("set-variables", state), `Save the bundle id ${CUSTOM} in the workflow`);
+  await flow.startBuild(state);
+  assert.deepEqual(world.writeNames(), ["PUT products/*/workflows-v15/flow-1", "PUT products/*/builds/*"]);
+  assert.deepEqual(read(world.writes()[0].body), [["APP_IDENTIFIER", CUSTOM]]);
+});
+
+test("another bundle id: an unfinished workflow is corrected when it is finished", async () => {
+  const build = finishedWorkflow().actions[0];
+  const world = customReady({ actions: [{ ...build, action_type: "build", archive_config: { distribution_type: "none" } }], post_actions: [] });
+  const { flow, state, view } = await checked(world, mine);
+  assert.deepEqual(view.setup, ["archive-workflow", "add-group"]);
+  assert.match(stepText("archive-workflow", state), /and save the bundle id eu\./);
+  await flow.setUp(state, null);
+  assert.deepEqual(read(world.writes()[0].body), [["APP_IDENTIFIER", CUSTOM]]);
+});
+
+test("a different saved bundle id is shown before it is changed or removed", async () => {
+  const old = customReady({ environment_variables: [appId("old.sample.FreeAPS")] });
+  const a = await checked(old, mine);
+  assert.match(a.view.facts.join(" "), /Saved bundle id: old\.sample\.FreeAPS/);
+  assert.match(stepText("set-variables", a.state), new RegExp(`Save the bundle id ${CUSTOM} in the workflow instead of old.sample.FreeAPS`));
+
+  const back = readyWorld({ environment_variables: [appId(CUSTOM)] });
+  const b = await checked(back);
+  assert.match(stepText("set-variables", b.state), /^Save the choice in the workflow: build “main”.*; remove the bundle id eu\./);
+  await b.flow.startBuild(b.state);
+  assert.deepEqual(read(back.writes()[0].body), [["IAPS_BRANCH", "main"]]);
+});
+
+test("Start refuses when the bundle id did not hold or was changed since Check", async () => {
+  const lost = customReady();
+  lost.override = (e, reply) => e.method === "PUT" && e.path.includes("workflows-v15") && reply(200, "");
+  const a = await checked(lost, mine);
+  await assert.rejects(a.flow.startBuild(a.state), /branch or bundle id you were shown\. No build was started/);
+  assert.deepEqual(lost.builds, []);
+
+  const world = customReady({ environment_variables: [appId(CUSTOM)] });
+  const b = await checked(world, mine);
+  flows(world)["flow-1"].environment_variables[0].value.plaintext = "old.sample.FreeAPS";
+  await assert.rejects(b.flow.startBuild(b.state), /different from the last check/);
+  assert.deepEqual(world.writes(), []);
+});
+
+test("bundle id not found: the one that exists is named", async () => {
+  const typo = await checked(fakeWorld(), mine);
+  assert.match(typo.view.blockers.join(" "), new RegExp(`no app with the bundle id ${CUSTOM}\\. It does have ${BUNDLE}`));
+  const byDefault = await checked(fakeWorld(customApp), { savedBundleId: CUSTOM });
+  assert.match(byDefault.view.blockers.join(" "), new RegExp(`no app with the bundle id ${BUNDLE}\\. It does have ${CUSTOM}`));
+  assert.match((await checked(fakeWorld(customApp))).view.blockers.join(" "), /may start with something other than/);
 });
 
 /* ---- unexpected answers ---- */

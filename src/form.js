@@ -75,7 +75,7 @@ export function openForm({ document, storage, flow, owner = "", browser = "unkno
       teamLabel,
       h("label", {}, `GitHub user name (owner of the ${CONFIG.repo} fork)`, ownerBox),
       h("label", {}, "Branch to build", branchBox),
-      h("label", {}, "Bundle id of your app", bundleBox),
+      h("label", {}, "Bundle id of your app, as in TestFlight", bundleBox),
       checkButton, log, result, details,
       h("p", { className: "small", id: "version" }, `Version ${CONFIG.version}`)));
 
@@ -107,9 +107,11 @@ export function openForm({ document, storage, flow, owner = "", browser = "unkno
     result.replaceChildren();
   }
 
+  const savedBundleId = (team) => cleanBundleId(load(`bundle.${team.appleId}`));
+
   function fillBundleId() {
     const team = teams.find((t) => t.id === teamBox.value);
-    if (team && !ownBundleId) bundleBox.value = defaultBundleId(team.appleId);
+    if (team && !ownBundleId) bundleBox.value = savedBundleId(team) || defaultBundleId(team.appleId);
   }
 
   const say = (kind, ...content) => log.append(h("div", { className: `box ${kind}` }, ...content));
@@ -204,7 +206,7 @@ export function openForm({ document, storage, flow, owner = "", browser = "unkno
     branchBox.value = branch;
     save("owner", name);
     save("branch", branch);
-    return { teamId: teamBox.value, owner: name, branch, bundleId, groupId: null, manual };
+    return { teamId: teamBox.value, owner: name, branch, bundleId, savedBundleId: savedBundleId(teams.find((t) => t.id === teamBox.value)), groupId: null, manual };
   }
 
   async function runCheck() {
@@ -213,6 +215,8 @@ export function openForm({ document, storage, flow, owner = "", browser = "unkno
     state = null;
     const input = readInput();
     state = await flow.check(input);
+    // Kept only once Apple has confirmed it, so that a typing mistake is not remembered.
+    if (state.app) save(`bundle.${teams.find((t) => t.id === input.teamId).appleId}`, input.bundleId);
     show();
     showReport();
   }

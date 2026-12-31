@@ -4,6 +4,7 @@
 export const TEAM = "11111111-aaaa-4bbb-8ccc-000000000001";
 export const APPLE_ID = "ABCDE12345";
 export const BUNDLE = `ru.artpancreas.${APPLE_ID}.FreeAPS`;
+export const CUSTOM = `eu.artpancreas.${APPLE_ID}.FreeAPS`;
 export const OWNER = "sample-user";
 export const GROUP = "group-1";
 export const PRODUCT = "22222222-aaaa-4bbb-8ccc-000000000002";
@@ -81,7 +82,7 @@ export function fakeWorld(options = {}) {
   const apple = (method, path, query, body) => {
     if (path === "/ci/api/teams-v2") return reply(200, world.teams);
     if (path === "/olympus/v1/session") return reply(200, { provider: { publicProviderId: world.active }, user: { emailAddress: "someone@example.invalid" } });
-    if (path === "/iris/v1/apps") return reply(200, { data: [{ id: "900", attributes: { bundleId: `${BUNDLE}.other` } }, { id: "901", attributes: { bundleId: BUNDLE } }] });
+    if (path === "/iris/v1/apps") return reply(200, { data: [{ id: "900", attributes: { bundleId: `${BUNDLE}.other` } }, { id: "901", attributes: { bundleId: world.app?.bundle_id } }] });
     if (path === "/iris/v1/builds") return reply(200, { data: world.versions.map((version) => ({ attributes: { version } })) });
     if (path === "/iris/v1/betaGroups" && method === "GET") return reply(200, { data: world.groups });
     const base = `/ci/api/teams/${TEAM}/`;
