@@ -178,7 +178,7 @@ test("Set up from nothing: order and bodies", async () => {
   const w = world.writes();
   assert.deepEqual(w[0].body, {
     repo_handle: { opaque: ["x", 1] }, project_name: "Sample iAPS", target_name: "Sample iAPS", target_type: "app",
-    deployment_target: "17.0", device_families: ["iPhone"], product_creation_entry_point: "report_navigator"
+    deployment_target: "17.6", device_families: ["iPhone"], product_creation_entry_point: "report_navigator"
   });
   assert.equal(w[1].body.content, undefined);
   assert.equal(w[1].body.actions[0].action_type, "build");

@@ -8,8 +8,8 @@ export const CONFIG = {
   workflowName: "iAPS TestFlight",
   // Part of how the tool recognises its own workflow. Changing it orphans existing ones.
   workflowDescription: "Made by the iAPS Xcode Cloud setup tool. Do not rename.",
-  // Sent once, when the Xcode Cloud product is created. Assumed, see README.
-  deploymentTarget: "17.0",
+  // Sent once, when the Xcode Cloud product is created: the iAPS app target's minimum iOS version.
+  deploymentTarget: "17.6",
   carrierOrder: ["dev", "alpha", "main"],
   maxCarrierLookups: 15
 };

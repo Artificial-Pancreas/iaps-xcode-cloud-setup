@@ -53,7 +53,7 @@ Everything about Apple comes from other people's work, most of it from one recor
 | Subject | What the tool assumes |
 |---|---|
 | Linking the app and creating the workflow | As in the notes. The source that recorded them had not confirmed them itself |
-| Minimum iOS version sent when creating the product | `17.0` (`deploymentTarget` in `src/config.js`). Compare with the iAPS project |
+| Minimum iOS version sent when creating the product | `17.6` (`deploymentTarget` in `src/config.js`), the iAPS app target's value on `dev`. Whether Apple uses it for anything is unknown |
 | Order build-only workflow, link, archive workflow | Kept as Xcode does it |
 | A complete workflow in one `PUT` for an app that is already linked | One source |
 | The TestFlight post-action | One source |
