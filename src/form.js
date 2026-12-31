@@ -1,5 +1,5 @@
 import { CONFIG } from "./config.js";
-import { StopError } from "./apple.js";
+import { StopError, isRightsRefusal } from "./apple.js";
 import { assess, chooseGroups, cleanBranch, cleanBundleId, cleanOwner, defaultBundleId, planText, stepText } from "./plan.js";
 
 export const HOST_ID = "iaps-xcode-cloud-form";
@@ -21,10 +21,12 @@ button:disabled { opacity: .45; } [hidden] { display: none !important; }
 ul, ol { margin: 4px 0; padding-left: 22px; } p { margin: 8px 0; }
 .box { padding: 10px; border-radius: 10px; margin-top: 10px; background: #f2f2f7; }
 .bad { background: #ffe5e3; } .good { background: #e1f5e6; }
+textarea { display: block; width: 100%; height: 150px; margin-top: 8px; font: 12px/1.4 ui-monospace, monospace; color: #1c1c1e; background: #fff; border: 1px solid #aeaeb2; border-radius: 8px; }
+.small { font-size: 13px; color: #636366; }
 pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; margin: 6px 0 0; }
 `;
 
-export function openForm({ document, storage, flow, owner = "", onClose = () => {} }) {
+export function openForm({ document, storage, flow, owner = "", browser = "unknown", copy, onClose = () => {} }) {
   const h = (tag, props = {}, ...children) => {
     const e = document.createElement(tag);
     for (const [k, v] of Object.entries(props)) {
@@ -59,6 +61,13 @@ export function openForm({ document, storage, flow, owner = "", onClose = () => 
   const result = h("div", { id: "result" });
   const log = h("div", { id: "log" });
 
+  const reportBox = h("textarea", { id: "report", readOnly: true });
+  const copyButton = h("button", { id: "copy", className: "quiet", onclick: () => copyReport() }, "Copy details");
+  const details = h("div", { id: "details", hidden: true },
+    h("h2", {}, "If you need help"),
+    h("p", { className: "small" }, "This text describes what the tool did, for you to send to the iAPS developers. It holds the tool version, date, browser, the steps, the address and result of each request to Apple, and Apple's answers about GitHub. GitHub names and the branch are readable. Team ids and names, emails, tokens and other ids are masked, but look through it before you send it. Nothing is sent by the tool."),
+    copyButton, reportBox);
+
   const sheet = h("div", { className: "back" },
     h("div", { className: "card" },
       h("div", { className: "top" }, h("h1", {}, "iAPS on Xcode Cloud"), closeButton),
@@ -67,7 +76,8 @@ export function openForm({ document, storage, flow, owner = "", onClose = () => 
       h("label", {}, `GitHub user name (owner of the ${CONFIG.repo} fork)`, ownerBox),
       h("label", {}, "Branch to build", branchBox),
       h("label", {}, "Bundle id of your app", bundleBox),
-      checkButton, log, result));
+      checkButton, log, result, details,
+      h("p", { className: "small", id: "version" }, `Version ${CONFIG.version}`)));
 
   const host = h("div", { id: HOST_ID });
   const root = host.attachShadow({ mode: "open" });
@@ -104,6 +114,41 @@ export function openForm({ document, storage, flow, owner = "", onClose = () => 
 
   const say = (kind, ...content) => log.append(h("div", { className: `box ${kind}` }, ...content));
 
+  function showReport() {
+    reportBox.value = flow.report({ version: CONFIG.version, date: new Date().toISOString(), browser });
+    copyButton.textContent = "Copy details";
+    details.hidden = false;
+  }
+
+  async function copyReport() {
+    try {
+      await copy(reportBox.value);
+      copyButton.textContent = "Copied";
+    } catch {
+      reportBox.focus();
+      reportBox.select();
+      copyButton.textContent = "Copying was refused. Copy the text below by hand";
+    }
+  }
+
+  function explain(e) {
+    const parts = [h("p", {}, e instanceof StopError ? e.message : `Fault in this tool: ${e?.message ?? e}`)];
+    if (isRightsRefusal(e?.appleMessage)) {
+      parts.push(
+        h("p", {}, "Apple does not accept the GitHub rights it has for your fork. ",
+          e.stepsDone ? "The steps marked as done stay; this one was not made." : "Nothing was created.", " Go through these in order:"),
+        h("ol", {},
+          h("li", {}, "On GitHub open Settings → Applications → Installed GitHub Apps → Xcode Cloud → Configure, in the account that owns the fork. The fork must be listed under Repository access."),
+          h("li", {}, "Press Check here and look at “GitHub and Apple”. The GitHub name Apple has for you must be the owner of the fork, or an admin of it."),
+          h("li", {}, "After Check press Connect GitHub again, and finish every page until Apple says that it is connected."),
+          h("li", {}, "Wait a minute, press Check and try again.")));
+    }
+    if (e?.appleMessage) parts.push(h("p", { className: "says" }, h("b", {}, `Apple says: ${e.appleMessage}`)));
+    if (e?.maybeApplied) parts.push(h("p", {}, "The change may or may not have been made. Press Check to see before you try again."));
+    if (e?.status) parts.push(h("pre", {}, `HTTP ${e.status}${e.excerpt ? `\n${e.excerpt}` : ""}`));
+    return parts;
+  }
+
   // One action at a time; the inputs stay fixed while it runs.
   async function act(work) {
     if (busy) return;
@@ -116,13 +161,12 @@ export function openForm({ document, storage, flow, owner = "", onClose = () => 
       await work();
     } catch (e) {
       forget();
-      const message = e instanceof StopError ? e.message : `Fault in this tool: ${e?.message ?? e}`;
-      const parts = [h("p", {}, message)];
-      if (e?.maybeApplied) parts.push(h("p", {}, "The change may or may not have been made. Press Check to see before you try again."));
-      if (e?.status) parts.push(h("pre", {}, `HTTP ${e.status}${e.excerpt ? `\n${e.excerpt}` : ""}`));
-      say("bad", ...parts);
+      say("bad", ...explain(e));
+      flow.note(`Stopped: ${e?.message ?? e}${e?.status ? ` HTTP ${e.status}` : ""}`);
+      showReport();
     }
     waiting.remove();
+    if (!details.hidden) showReport();
     busy = false;
     controls().forEach((c) => (c.disabled = false));
     refreshGroupChoice();
@@ -166,6 +210,7 @@ export function openForm({ document, storage, flow, owner = "", onClose = () => 
     const input = readInput();
     state = await flow.check(input);
     show();
+    showReport();
   }
 
   const items = (list) => h("ul", {}, ...list.map((t) => h("li", {}, t)));
@@ -178,6 +223,7 @@ export function openForm({ document, storage, flow, owner = "", onClose = () => 
     buttons = [];
     refreshGroupChoice = () => {};
     const out = [h("h2", {}, "What was found"), items(a.facts)];
+    if (a.github.length) out.push(h("h2", {}, "GitHub and Apple"), h("div", { id: "github" }, items(a.github)));
     if (a.notes.length) out.push(items(a.notes));
     for (const b of a.blockers) out.push(h("div", { className: "box bad" }, b));
     out.push(h("h2", {}, "What would be built"), h("div", { className: "box", id: "plan" }, a.build));
@@ -199,8 +245,8 @@ export function openForm({ document, storage, flow, owner = "", onClose = () => 
     if (a.connect) {
       const place = h("div", {});
       out.push(
-        h("h2", {}, "Next: let Xcode Cloud read your fork"),
-        h("p", {}, `You will sign in to GitHub and give Apple's Xcode Cloud app access to ${state.fork}. Choose only that repository. This page is not told when you are done: come back to this tab and press Check.`),
+        h("h2", {}, a.connect === "needed" ? "Next: connect GitHub" : "If Apple refuses your fork: connect GitHub again"),
+        h("p", {}, `Sign in to GitHub as an admin of ${state.fork}, give Apple's Xcode Cloud app access to that repository, authorize it when GitHub asks, and go on until Apple says it is connected. This page is not told when you are done: come back to this tab and press Check.`),
         button("connect", "Connect GitHub", async () => {
           const address = await flow.connectAddress(shown);
           place.replaceChildren(h("a", { id: "connect-link", className: "link", href: address, target: "_blank", rel: "noopener" }, "Open the connection page in a new tab"));

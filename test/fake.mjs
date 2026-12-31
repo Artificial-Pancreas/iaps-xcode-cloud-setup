@@ -8,6 +8,13 @@ export const OWNER = "sample-user";
 export const GROUP = "group-1";
 export const PRODUCT = "22222222-aaaa-4bbb-8ccc-000000000002";
 const SCRIPT = "ci_scripts/ci_post_clone.sh";
+export const REFUSAL = {
+  message: `You must have \u201DAdmin\u201D permission to the repository \u201Dhttps://github.com/${OWNER}/iAPS.git\u201D.`,
+  details: [],
+  actions: [],
+  recovery_actions: [{ dismiss_label: "OK" }, { feedback_label: "Provide Feedback", feedback_component: "Xcode Cloud | New Bugs" }],
+  should_show_error: true
+};
 const HANDLE = { opaque: ["x", 1] };
 
 const reply = (status, body = "", extra = {}) => ({
@@ -38,6 +45,10 @@ export function fakeWorld(options = {}) {
     nextNumber: 1,
     connected: true,
     issues: [],
+    // Apple refuses the product although it gave a handle, as seen on a real account.
+    refuseProduct: false,
+    services: [{ id: "service-000042", provider: "github", provider_display_name: "GitHub", is_registered: true, is_user_connected: true, username: OWNER }],
+    connection: { status: "success" },
     repoUrl: `https://github.com/${OWNER}/iAPS.git`,
     groups: [{ id: GROUP, attributes: { name: "Testers", isInternalGroup: true, hasAccessToAllBuilds: true } }],
     // Branch name -> whether it has the build script.
@@ -79,8 +90,11 @@ export function fakeWorld(options = {}) {
     if (call === "POST setup-flow/scm-repositories") return reply(200, world.connected ? [{ repo_handle: HANDLE, provider: "github" }] : [{ provider: "github" }]);
     if (call === "GET setup-flow/scm-providers") return reply(200, { state: "some_state", web_url: "https://github.com/apps/sample" });
     if (call === "POST onboarding-preflight-v2") return reply(200, { issues: world.issues });
+    if (call === "GET scm-providers-v2") return reply(200, world.services);
+    if (/^GET scm-providers\/[^/]+\/connection-v2$/.test(call)) return reply(200, world.connection);
     if (call === "GET configuration-options-v9") return reply(200, { default_xcode_version: { kind: "latest" }, default_macos_version: "26" });
     if (call === "POST onboard-target") {
+      if (world.refuseProduct) return reply(400, REFUSAL);
       world.products.push({ id: PRODUCT, name: body.project_name });
       world.workflows[PRODUCT] = {};
       return reply(200, { onboard_result: { target_id: PRODUCT } });
@@ -191,6 +205,8 @@ class FakeElement {
   }
   get firstChild() { return this.children[0] ?? null; }
   remove() { if (this.parent) this.parent.children = this.parent.children.filter((c) => c !== this); }
+  focus() {}
+  select() { this.selected = true; }
   addEventListener(type, f) { (this.handlers[type] ??= []).push(f); }
   fire(type) { this.handlers[type]?.forEach((f) => f({ stopPropagation() {} })); }
   click() { if (!this.disabled) this.fire("click"); }

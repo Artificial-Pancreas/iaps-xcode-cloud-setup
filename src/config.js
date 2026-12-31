@@ -1,4 +1,6 @@
 export const CONFIG = {
+  // Filled in by the build.
+  version: "%%VERSION%%",
   appleHost: "appstoreconnect.apple.com",
   upstreamOwner: "Artificial-Pancreas",
   repo: "iAPS",

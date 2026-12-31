@@ -18,7 +18,7 @@ li { margin: 6px 0; }
 <body>
 <h1>Build iAPS with Xcode Cloud</h1>
 
-<div class="note warn"><strong>New and untested.</strong> This tool has not yet been tried on a real Apple account. It uses calls that Apple does not document, so it may fail now or stop working at any time. If you are not comfortable with that, wait.</div>
+<div class="note warn"><strong>New and untested.</strong> This tool is being tried on its first real Apple accounts and has not yet completed a setup there. It uses calls that Apple does not document, so it may fail now or stop working at any time. If you are not comfortable with that, wait.</div>
 
 <p>When GitHub is short of Mac computers, browser builds of iAPS wait or fail. Apple has its own build service, Xcode Cloud, inside App Store Connect. This page helps you set it up from an iPhone or any computer. You do not need a Mac.</p>
 
@@ -63,7 +63,14 @@ li { margin: 6px 0; }
 <h2>Using the form</h2>
 <ol>
 <li><strong>Check.</strong> Always first. It only looks, and tells you what is set up, what is missing, and what would be built. Other buttons appear when there is something for them to do, each with a list of what it will change.</li>
-<li><strong>Connect GitHub.</strong> Opens a new tab where you sign in to GitHub and let Apple's Xcode Cloud read your fork. Choose only the iAPS repository. Return to the first tab and press Check. If it still says not connected, wait a moment and check again.</li>
+<li><strong>Connect GitHub.</strong> Opens a new tab. Go through every page; a page may be missing if you have done it before, and the order may differ:
+<ul>
+<li><em>Sign in to GitHub</em>, with the account that owns your fork.</li>
+<li><em>Install Xcode Cloud</em>: if GitHub asks where, pick that same account. Choose <em>Only select repositories</em>, pick <code>iAPS</code>, and confirm. If it is installed already, GitHub shows its settings instead: make sure <code>iAPS</code> is in the list, and save.</li>
+<li><em>Authorize Xcode Cloud</em>: GitHub asks whether Apple may know who you are on GitHub. This is a separate step from choosing the repository. Confirm it.</li>
+<li><em>Back at Apple</em>: wait until Apple says that GitHub is connected. Do not close the tab before that.</li>
+</ul>
+Then return to the first tab, press Check, and read the part “GitHub and Apple”. If it still says not connected, wait a minute and check again.</li>
 <li><strong>Set up Xcode Cloud.</strong> Turns it on for your app, adds one workflow named <em>iAPS TestFlight</em>, and sets the next build number above your last build. Keep the page open until it says it is done. If it stops halfway, press Check; it continues where it stopped.</li>
 <li><strong>Start a build.</strong> Read what will be built, then press the button. Follow the build in App Store Connect: your app, then the <em>Xcode Cloud</em> tab. When it is finished it appears in TestFlight.</li>
 </ol>
@@ -81,6 +88,18 @@ li { margin: 6px 0; }
 </ol>
 <p>Nothing builds by itself. Set yourself a reminder before the 90 days are over.</p>
 
+<h2>If something goes wrong</h2>
+<h3>If Set up says you need Admin permission</h3>
+<p>Apple can see your fork but does not accept the GitHub rights it has for you. If this was the first step, nothing was created. Go through these in order:</p>
+<ol>
+<li>On GitHub, in the account that owns the fork, open <em>Settings → Applications → Installed GitHub Apps → Xcode Cloud → Configure</em>. Your fork must be listed under <em>Repository access</em>.</li>
+<li>Press <em>Check</em> and read “GitHub and Apple”. The GitHub name Apple has for you must be the owner of the fork, or an admin of it.</li>
+<li>Press <em>Connect GitHub</em> again and finish every page until Apple says that it is connected.</li>
+<li>Wait a minute, press <em>Check</em>, and try again.</li>
+</ol>
+<h3>Asking for help</h3>
+<p>After Check, and after any error, the form has a button <em>Copy details</em>. It copies a text with the tool version, the date, your browser, the steps, the address and result of each request to Apple, and Apple's answers about GitHub. Your GitHub name and the branch are readable. Team ids and names, emails, tokens and other ids are masked. Look through it, then send it to us. The tool sends nothing itself.</p>
+
 <h2>What it does with your account</h2>
 <ul>
 <li>It runs in your own browser, using the App Store Connect page you are signed in to. It never sees your password.</li>
@@ -91,6 +110,8 @@ li { margin: 6px 0; }
 <li>If Apple answers in a way it does not expect, it stops and shows you the answer.</li>
 </ul>
 <p>To undo the setup, remove the workflow in App Store Connect, and remove Apple's Xcode Cloud app in GitHub under <em>Settings → Applications</em>.</p>
+
+<p><small>Version <!--VERSION--></small></p>
 
 <script>
 document.getElementById("bookmark").addEventListener("click", function (e) {

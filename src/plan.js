@@ -358,12 +358,34 @@ export function planText(state) {
   }
 }
 
+const differs = (a, b) => a.toLowerCase() !== b.toLowerCase();
+
+// What Apple says about GitHub, in plain words. `link` comes from gitHubLink.
+export function linkText(link, owner) {
+  if (link.problem) return [`Whether Apple has you connected to GitHub could not be read (${link.problem}).`];
+  const say = (v, yes, no, unknown) => (v === true ? yes : v === false ? no : unknown);
+  const lines = [
+    say(link.registered, "Apple has GitHub registered for this team.", "Apple does not have GitHub registered for this team.", "Apple does not say whether GitHub is registered for this team."),
+    say(link.connected, "Apple says you are connected to GitHub.", "Apple says you are not connected to GitHub.", "Apple does not say whether you are connected to GitHub."),
+    link.username ? `GitHub name Apple has for you: ${link.username}.` : "Apple gives no GitHub name for you."
+  ];
+  if (link.status) lines.push(`Connection status: ${link.status}.`);
+  else if (link.statusProblem) lines.push(`Connection status could not be read (${link.statusProblem}).`);
+  if (link.connected === false) {
+    lines.push("Finish Connect GitHub first, including the page where GitHub asks you to authorize Xcode Cloud. Giving access to the repository alone is not enough. Until then Apple will probably refuse the setup.");
+  }
+  if (link.username && differs(link.username, owner)) {
+    lines.push(`Apple knows you as ${link.username} on GitHub, but the fork belongs to ${owner}. The account Apple knows must have admin rights on the fork. If ${link.username} is not the right account, sign in to GitHub as ${owner} and press Connect GitHub.`);
+  }
+  return lines;
+}
+
 // Turns a state from Check into everything the form shows.
 export function assess(state) {
   const facts = [];
   const blockers = [];
   const notes = [];
-  const out = { facts, blockers, notes, build: planText(state), connect: false, setup: null, start: null, askGroup: false, askManual: false };
+  const out = { facts, blockers, notes, build: planText(state), github: [], connect: null, setup: null, start: null, askGroup: false, askManual: false };
   const { product, workflow, plan } = state;
 
   if (!state.app) {
@@ -376,6 +398,11 @@ export function assess(state) {
       ? `GitHub: Xcode Cloud can read ${state.fork}.`
       : `GitHub: Xcode Cloud cannot read ${state.fork} yet.${state.connectDetail ? ` Apple says: ${state.connectDetail}` : ""}`
   );
+  if (state.link) out.github = linkText(state.link, state.input.owner);
+  // "needed" when something is missing; "again" while Apple can still refuse the fork.
+  if (!state.connected || state.link?.connected === false || state.link?.registered === false) out.connect = "needed";
+  else if (!product || (state.link?.username && differs(state.link.username, state.input.owner))) out.connect = "again";
+
   if (state.productProblem === "several") blockers.push("Xcode Cloud lists more than one entry for this app. The tool cannot tell which one to use and changes nothing.");
   if (state.productProblem === "too-many") blockers.push("This team has so many Xcode Cloud entries that yours may be missing from Apple's list. The tool changes nothing.");
   if (!product) facts.push("Xcode Cloud: not set up for this app.");
@@ -405,10 +432,7 @@ export function assess(state) {
   out.askManual = plan.kind === "unknown" || plan.manual === true || (plan.kind === "no-fork" && state.connected);
   if (plan.manual) notes.push("GitHub could not be asked. The build relies on what you entered below; nothing has confirmed it.");
   if (blockers.length) return out;
-  if (!state.connected) {
-    out.connect = true;
-    return out;
-  }
+  if (!state.connected) return out;
 
   const steps = setupSteps(state);
   if (steps.length) {

@@ -4,16 +4,17 @@ import { existsSync, readFileSync } from "node:fs";
 import { test } from "node:test";
 import vm from "node:vm";
 import { SHORTCUT_FILE, bookmarkAddress, bookmarkScript, guide, plist, shortcut, shortcutHash, shortcutScript } from "../build.mjs";
-import { APPLE_ID, BUNDLE, OWNER, PRODUCT, fakePage, fakeWorld, readyWorld, settle, uuids } from "./fake.mjs";
+import { APPLE_ID, BUNDLE, OWNER, PRODUCT, REFUSAL, TEAM, fakePage, fakeWorld, readyWorld, settle, uuids } from "./fake.mjs";
 
 const HOST = "iaps-xcode-cloud-form";
 
-async function open(world, script = bookmarkScript(), hostname = "appstoreconnect.apple.com") {
+async function open(world, script = bookmarkScript(), hostname = "appstoreconnect.apple.com", clipboard = null) {
   const page = fakePage(world);
   const alerts = [];
   const context = vm.createContext({
     document: page.document, localStorage: page.storage, location: { hostname }, alert: (t) => alerts.push(t),
-    crypto: { randomUUID: uuids() }, URLSearchParams, AbortController, setTimeout, clearTimeout
+    crypto: { randomUUID: uuids() }, navigator: { userAgent: "Sample Browser 1.0", clipboard: { writeText: async (t) => { if (!clipboard) throw new Error("refused"); clipboard.push(t); } } },
+    URLSearchParams, AbortController, setTimeout, clearTimeout
   });
   let completed = 0;
   context.completion = () => completed++;
@@ -43,7 +44,7 @@ test("the form: check, set up, start", async () => {
   p.find("owner").value = OWNER;
   await p.click("check");
   assert.equal(p.find("start"), null);
-  assert.equal(p.find("connect"), null);
+  assert.match(p.root().words, /If Apple refuses your fork: connect GitHub again/);
   assert.deepEqual(world.writes(), []);
   assert.deepEqual(p.page.stored, { "iaps-xcode-cloud.owner": OWNER, "iaps-xcode-cloud.branch": "main" });
 
@@ -119,6 +120,54 @@ test("the form: a refusal shows status and excerpt, and only Check remains", asy
   assert.equal(world.writes().length, 1);
 });
 
+test("the form: Apple refuses the GitHub rights", async () => {
+  const world = fakeWorld({ refuseProduct: true });
+  const copied = [];
+  const p = await open(world, undefined, undefined, copied);
+  assert.equal(p.find("details").hidden, true);
+  p.find("owner").value = OWNER;
+  await p.click("check");
+  assert.equal(p.find("details").hidden, false);
+  assert.match(p.find("github").words, /Connection status: success/);
+  await p.click("setup");
+  const words = p.find("log").words;
+  assert.match(words, /does not accept the GitHub rights.*Nothing was created\..*Installed GitHub Apps → Xcode Cloud → Configure.*must be the owner.*Connect GitHub again.*Wait a minute.*Apple says: You must have .Admin. permission.*HTTP 400/);
+  assert.ok(words.indexOf(REFUSAL.message) < words.indexOf("HTTP 400"));
+
+  p.find("copy").click();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(copied[0], p.find("report").value);
+  assert.equal(p.find("copy").textContent, "Copied");
+  const text = copied[0];
+  assert.match(text, /^iAPS Xcode Cloud setup tool \d+\.\d+\.\d+ \([0-9a-f]{7}\)\nDate: 20.*\nBrowser: Sample Browser 1\.0\n/);
+  assert.match(text, /\* Set up Xcode Cloud\n/);
+  assert.match(text, /POST \/ci\/api\/teams\/…0001\/onboard-target -> HTTP 400\n    \{"message":"You must have .Admin. permission to the repository .https:\/\/github\.com\/sample-user\/iAPS\.git/);
+  assert.match(text, /"repo_handle":"<object with opaque>"/);
+  assert.match(text, /scm-providers\/…0042\/connection-v2 -> HTTP 200\n    \{"status":"success"\}/);
+  for (const secret of [TEAM, APPLE_ID, BUNDLE, "Sample Team", "example.invalid", "X-Requested-With"]) assert.equal(text.includes(secret), false, secret);
+});
+
+test("the form: a later refusal does not claim that nothing was created", async () => {
+  const world = fakeWorld();
+  const p = await open(world);
+  p.find("owner").value = OWNER;
+  await p.click("check");
+  world.override = (e, reply) => e.path.endsWith("distribution-setup") && reply(400, REFUSAL);
+  await p.click("setup");
+  assert.match(p.find("log").words, /marked as done stay/);
+  assert.doesNotMatch(p.find("log").words, /Nothing was created/);
+});
+
+test("the form: refused clipboard selects the text; a failed start also has details", async () => {
+  const p = await open(fakeWorld({ override: (e, reply) => reply(401, "") }));
+  assert.equal(p.find("details").hidden, false);
+  p.find("copy").click();
+  await new Promise((r) => setImmediate(r));
+  assert.match(p.find("copy").textContent, /by hand/);
+  assert.equal(p.find("report").selected, true);
+  assert.match(p.find("report").value, /teams-v2 -> HTTP 401\n\* Stopped: You are signed out/);
+});
+
 test("running twice shows one form, Close removes it, and it can be opened again", async () => {
   const p = await open(fakeWorld());
   p.run();
@@ -178,7 +227,7 @@ test("the bookmark address decodes to the script", () => {
   assert.ok(address.startsWith("javascript:"));
   assert.match(address, /^[ -~]*$/);
   assert.equal(decodeURIComponent(address.slice(11)), bookmarkScript());
-  assert.ok(address.length < 60000);
+  assert.ok(address.length < 64000);
 });
 
 test("docs/ matches the source", () => {

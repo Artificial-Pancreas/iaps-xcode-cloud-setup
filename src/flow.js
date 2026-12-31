@@ -1,6 +1,7 @@
 import { CONFIG } from "./config.js";
-import { StopError, createApple } from "./apple.js";
+import { PATH_WORDS, StopError, createApple } from "./apple.js";
 import { createGitHub } from "./github.js";
+import { createJournal } from "./report.js";
 import {
   assess, chooseGroups, findProduct, highestBuild, isBuildable, manualPlan, newWorkflow, nextBuildNumber,
   planBranch, recogniseWorkflow, repositoryMatch, stepText, toArchive, variablesMatch, withGroups, withVariables
@@ -12,12 +13,14 @@ const changed = (what) => new StopError(`${what} Nothing more was changed. Press
 // input: { teamId, owner, branch, bundleId, groupId, manual: { startBranch, fromUpstream } | null }
 export function createFlow({ fetch, uuid, timeoutMs }) {
   // Check and every lookup use a client that refuses to write.
-  const reader = createApple({ fetch, timeoutMs });
-  const writer = createApple({ fetch, timeoutMs, allowWrites: true });
+  const journal = createJournal(PATH_WORDS);
+  const reader = createApple({ fetch, timeoutMs, record: journal.call });
+  const writer = createApple({ fetch, timeoutMs, allowWrites: true, record: journal.call });
   const github = createGitHub({ fetch, timeoutMs });
 
   async function loadTeams() {
     const teams = await reader.teams();
+    journal.know({ ids: teams.flatMap((t) => [t.id, t.appleId, t.providerId]).filter(Boolean), names: teams.map((t) => t.name) });
     if (!teams.length) throw new StopError("This account belongs to no team of the Apple Developer Program.");
     const active = await reader.activeProvider();
     const isActive = (t) => (t.providerId ?? t.id) === active;
@@ -47,12 +50,21 @@ export function createFlow({ fetch, uuid, timeoutMs }) {
     return { content, ...seen };
   }
 
+  async function check(input) {
+    journal.know({ keep: [input.owner, input.branch] });
+    journal.note(`Check: fork ${input.owner}/${CONFIG.repo}, branch ${input.branch}`);
+    const state = await readState(input);
+    const a = assess(state);
+    journal.note(`Result: plan ${state.plan.kind}, set up [${a.setup ?? ""}], start [${a.start ?? ""}], connect ${a.connect ?? "no"}, blockers ${a.blockers.length}`);
+    return state;
+  }
+
   // `plan` skips the GitHub lookups when the caller already has a plan and does not act on it.
-  async function check(input, plan = null) {
+  async function readState(input, plan = null) {
     const { owner, bundleId, branch } = input;
     const state = {
       input, bundleId, branch, fork: `${owner}/${CONFIG.repo}`,
-      app: null, appId: null, highest: 0, connected: false, connectDetail: null, handle: null, provider: null, issues: [],
+      app: null, appId: null, highest: 0, connected: false, connectDetail: null, handle: null, provider: null, link: null, issues: [],
       product: null, productProblem: null, workflow: null, foreign: null, otherWorkflows: [], nextNumber: null,
       repository: null, groupChoice: { kind: "none", groups: [] }, plan: { kind: "unknown", why: "not asked" }
     };
@@ -92,6 +104,8 @@ export function createFlow({ fetch, uuid, timeoutMs }) {
       state.connected = repo.handle !== null;
       state.connectDetail = repo.detail;
       state.provider = repo.provider;
+      state.link = await reader.gitHubLink(team.id);
+      if (state.link.username) journal.know({ keep: [state.link.username] });
       if (state.connected && !state.product && !state.productProblem) state.issues = await reader.preflightIssues(team.id, cloneUrl(owner));
       state.groupChoice = chooseGroups(await reader.internalGroups(state.appId), input.groupId);
     }
@@ -101,14 +115,29 @@ export function createFlow({ fetch, uuid, timeoutMs }) {
     return state;
   }
 
-  const connectAddress = (state) => reader.connectAddress(state.input.teamId, cloneUrl(state.input.owner), state.provider);
+  const connectAddress = (state) => (journal.note("Connect GitHub"), reader.connectAddress(state.input.teamId, cloneUrl(state.input.owner), state.provider));
 
   // Reads everything again and goes on only if the button would still do what the user was shown.
   async function confirmUnchanged(shown, input, action) {
-    const fresh = await check(input, action === "setup" ? shown.plan : null);
+    const fresh = await readState(input, action === "setup" ? shown.plan : null);
     const view = (s) => JSON.stringify([assess(s)[action], s.plan, s.app, s.product, s.workflow?.id, s.groupChoice]);
     if (!assess(fresh)[action] || view(fresh) !== view(shown)) throw changed("Something is different from the last check.");
     return fresh;
+  }
+
+  async function runSteps(steps, run, state, progress) {
+    let done = 0;
+    for (const step of steps) {
+      try {
+        await run[step]();
+      } catch (e) {
+        if (e instanceof StopError) e.stepsDone = done;
+        throw e;
+      }
+      done++;
+      journal.note(`Done: ${step}`);
+      progress(stepText(step, state));
+    }
   }
 
   async function raiseNumber(team, product, appId) {
@@ -119,6 +148,7 @@ export function createFlow({ fetch, uuid, timeoutMs }) {
   }
 
   async function setUp(shown, groupId, progress = () => {}) {
+    journal.note("Set up Xcode Cloud");
     const input = { ...shown.input, groupId };
     const state = await confirmUnchanged(shown, input, "setup");
     if (assess(state).askGroup) throw new StopError("Pick a TestFlight group first.");
@@ -181,15 +211,13 @@ export function createFlow({ fetch, uuid, timeoutMs }) {
       }
     };
 
-    for (const step of assess(state).setup) {
-      await run[step]();
-      progress(stepText(step, state));
-    }
+    await runSteps(assess(state).setup, run, state, progress);
     const end = await ownWorkflow(team, product, workflow);
     if (end.stage !== "archive" || !end.hasGroup) throw changed("Apple accepted the setup, but the workflow does not look finished.");
   }
 
   async function startBuild(shown, progress = () => {}) {
+    journal.note("Start a build");
     const state = await confirmUnchanged(shown, shown.input, "start");
     const { input, plan } = state;
     const team = input.teamId;
@@ -211,11 +239,8 @@ export function createFlow({ fetch, uuid, timeoutMs }) {
         await writer.startBuild(team, product, uuid(), workflow, plan.startBranch);
       }
     };
-    for (const step of assess(state).start) {
-      await run[step]();
-      progress(stepText(step, state));
-    }
+    await runSteps(assess(state).start, run, state, progress);
   }
 
-  return { loadTeams, check, connectAddress, setUp, startBuild };
+  return { loadTeams, check, connectAddress, setUp, startBuild, note: journal.note, report: journal.text };
 }

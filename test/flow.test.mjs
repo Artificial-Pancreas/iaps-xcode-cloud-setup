@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createApple, isWrite } from "../src/apple.js";
+import { createApple, isRightsRefusal, isWrite } from "../src/apple.js";
 import { createFlow } from "../src/flow.js";
 import { assess, stepText } from "../src/plan.js";
-import { BUNDLE, GROUP, OWNER, PRODUCT, TEAM, fakeWorld, finishedWorkflow, input, readyWorld, uuids } from "./fake.mjs";
+import { BUNDLE, GROUP, OWNER, PRODUCT, REFUSAL, TEAM, fakeWorld, finishedWorkflow, input, readyWorld, uuids } from "./fake.mjs";
 
 const flowOf = (world, timeoutMs = 2000) => createFlow({ fetch: world.fetch, uuid: uuids(), timeoutMs });
 const checked = async (world, more) => {
@@ -21,7 +21,7 @@ test("Check: nothing set up", async () => {
   const { view, state } = await checked(world);
   assert.deepEqual(view.setup, FULL);
   assert.equal(view.start, null);
-  assert.equal(view.connect, false);
+  assert.equal(view.connect, "again");
   assert.match(view.facts.join(" "), /Highest build in TestFlight: 12\./);
   assert.match(view.facts.join(" "), /not set up/);
   assert.match(view.build, /branch “main” of sample-user\/iAPS.*starts on your branch “dev”/);
@@ -52,7 +52,7 @@ test("Check: same-named workflow made by someone else", async () => {
     const world = readyWorld(other);
     const { view, flow, state } = await checked(world);
     assert.match(view.blockers.join(" "), /would not have made/);
-    assert.deepEqual([view.setup, view.start, view.connect], [null, null, false]);
+    assert.deepEqual([view.setup, view.start, view.connect], [null, null, null]);
     await assert.rejects(flow.setUp(state, null));
     await assert.rejects(flow.startBuild(state));
     assert.deepEqual(world.writes(), []);
@@ -62,7 +62,7 @@ test("Check: same-named workflow made by someone else", async () => {
 test("Check: GitHub not connected, then connected", async () => {
   const world = fakeWorld({ connected: false });
   const { flow, state, view } = await checked(world);
-  assert.equal(view.connect, true);
+  assert.equal(view.connect, "needed");
   assert.deepEqual([view.setup, view.start], [null, null]);
   assert.equal(await flow.connectAddress(state), "https://github.com/apps/sample");
   const asked = world.log.at(-1).query;
@@ -78,7 +78,7 @@ test("Check: other forms of not connected; server faults stop", async () => {
   const answer = (status, body) => (e, reply) => e.path.endsWith("scm-repositories") && reply(status, body);
   for (const [status, body] of [[200, []], [404, "no"], [422, "no"]]) {
     const { view } = await checked(fakeWorld({ override: answer(status, body) }));
-    assert.equal(view.connect, true, `${status}`);
+    assert.equal(view.connect, "needed", `${status}`);
   }
   for (const status of [401, 403, 500]) await assert.rejects(checked(fakeWorld({ override: answer(status, "no") })), { status });
 });
@@ -120,6 +120,65 @@ test("Check cannot write: the reading client refuses", async () => {
   assert.equal(world.log.length, 0);
   assert.equal(isWrite("DELETE", "/x"), true);
   assert.equal(isWrite("POST", "/x"), true);
+});
+
+/* ---- what Apple knows about GitHub ---- */
+
+const service = (more) => ({ id: "service-000042", provider: "github", is_registered: true, is_user_connected: true, username: OWNER, ...more });
+
+test("GitHub and Apple: all well", async () => {
+  const { view } = await checked(readyWorld());
+  assert.match(view.github.join(" "), /registered for this team.*you are connected to GitHub.*sample-user.*Connection status: success/);
+  assert.equal(view.connect, null);
+  assert.equal(view.github.length, 4);
+});
+
+test("GitHub and Apple: not connected keeps Connect although there is a handle", async () => {
+  for (const world of [fakeWorld({ services: [service({ is_user_connected: false, username: null })] }), readyWorld({}, { services: [service({ is_user_connected: false })] })]) {
+    const { view, state } = await checked(world);
+    assert.equal(state.connected, true);
+    assert.equal(view.connect, "needed");
+    assert.match(view.github.join(" "), /not connected to GitHub.*authorize Xcode Cloud/);
+    assert.deepEqual(world.writes(), []);
+  }
+});
+
+test("GitHub and Apple: another GitHub name", async () => {
+  const { view } = await checked(readyWorld({}, { services: [service({ username: "other-user" })] }));
+  assert.match(view.github.join(" "), /knows you as other-user on GitHub, but the fork belongs to sample-user.*admin rights/);
+  assert.equal(view.connect, "again");
+  const same = await checked(readyWorld({}, { services: [service({ username: "Sample-User" })] }));
+  assert.equal(same.view.github.length, 4);
+});
+
+test("GitHub and Apple: missing or odd answers never stop Check", async () => {
+  const lines = async (more) => {
+    const world = readyWorld({}, more);
+    const { view } = await checked(world);
+    assert.ok(view.start, "the rest of Check is unaffected");
+    assert.deepEqual(world.writes(), []);
+    return view.github.join(" ");
+  };
+  const answer = (end, status, body) => ({ override: (e, reply) => e.path.endsWith(end) && reply(status, body) });
+  for (const status of [401, 403, 404, 500]) assert.match(await lines(answer("scm-providers-v2", status, "no")), new RegExp(`could not be read \\(HTTP ${status}\\)`));
+  for (const body of [{}, [null], "<html>", ""]) assert.match(await lines(answer("scm-providers-v2", 200, body)), /could not be read \(HTTP 200, unexpected form\)/);
+  assert.match(await lines({ override: (e) => { if (e.path.endsWith("scm-providers-v2")) throw new TypeError("lost"); } }), /could not be read \(no answer\)/);
+  assert.match(await lines({ services: [] }), /does not have GitHub registered/);
+  assert.match(await lines({ services: [{ provider: "github" }] }), /does not say whether you are connected.*no GitHub name.*no id given/);
+  assert.match(await lines(answer("connection-v2", 404, "")), /are connected to GitHub.*status could not be read \(HTTP 404\)/);
+  assert.match(await lines({ connection: { odd: 1 } }), /status could not be read \(HTTP 200, unexpected form\)/);
+  assert.match(await lines({ connection: { status: "connection_issue", error: "sample trouble" } }), /connection_issue \(sample trouble\)/);
+});
+
+test("Apple refuses the product after a handle and an empty preflight", async () => {
+  const world = fakeWorld({ refuseProduct: true });
+  const { flow, state, view } = await checked(world);
+  assert.deepEqual([state.connected, state.issues, view.setup], [true, [], FULL]);
+  await assert.rejects(flow.setUp(state, null), { status: 400, maybeApplied: false, stepsDone: 0, appleMessage: REFUSAL.message });
+  assert.deepEqual(world.writeNames(), ["POST onboard-target"]);
+  assert.deepEqual(world.products, []);
+  assert.equal(isRightsRefusal(REFUSAL.message), true);
+  for (const other of [null, "The build number must be greater than 1.", "You need the Admin role"]) assert.equal(isRightsRefusal(other), false);
 });
 
 /* ---- plan from GitHub ---- */

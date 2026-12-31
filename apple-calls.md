@@ -720,3 +720,23 @@ Facts the tool needed that are not in the text above. They come from general kno
 - **GitHub, does the repository exist publicly:** `GET …/repos/{owner}/{repo}` → `full_name`. This tells "no such repository or private" apart from "no such branch or file". **[inf]**
 - **GitHub, limit without sign-in:** 60 requests an hour for one internet address. A Check needs about 3 to 6, more if many branches have to be looked at. **[inf]**
 - **Shortcut, output name of `text.replace`:** `Updated Text`. The reference works by `OutputUUID`; the name is only a label. **[inf]**
+
+### Observed on a real account, 2026-12-31
+
+One attempt, on an iPhone, with a public fork on a personal GitHub account whose owner is its admin. The user had installed Apple's GitHub App for that repository only.
+
+- **A `repo_handle` and an empty preflight do not prove that Apple accepts the repository.** `scm-repositories` returned a `repo_handle` and `onboarding-preflight-v2` returned no issues, and `POST {T}/onboard-target` was then refused with HTTP 400. Nothing was created. The cause is not known yet.
+- **Shape of a CI API error**, from that answer (OWNER replaced). The quotes inside `message` are U+201D on both sides:
+
+```json
+{
+  "message": "You must have ”Admin” permission to the repository ”https://github.com/OWNER/iAPS.git”.",
+  "details": [],
+  "actions": [],
+  "recovery_actions": [
+    { "dismiss_label": "OK" },
+    { "feedback_label": "Provide Feedback", "feedback_component": "Xcode Cloud | New Bugs" }
+  ],
+  "should_show_error": true
+}
+```

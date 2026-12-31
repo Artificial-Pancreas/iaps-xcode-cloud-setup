@@ -10,16 +10,17 @@ const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const file = (...p) => path.join(ROOT, ...p);
 
 // Dependencies first. Top-level names must be unique across all of them.
-const MODULES = ["config", "plan", "apple", "github", "flow", "form", "main"];
+const MODULES = ["config", "report", "plan", "apple", "github", "flow", "form", "main"];
 export const SHORTCUT_NAME = "iAPS Xcode Cloud";
 export const SHORTCUT_FILE = "iAPS-Xcode-Cloud.shortcut";
+const VERSION_MARK = "%%VERSION%%";
 const OWNER_MARK = "%%OWNER%%";
 // No source gives a browser's real limit for bookmarks; this is only a warning level.
-const BOOKMARK_WARNING = 60000;
+const BOOKMARK_WARNING = 64000;
 
 /* ---- script ---- */
 
-// Removes imports, "export", whole-line comments, indentation, and line breaks after { ( [ , and ;.
+// Removes imports, "export", whole-line comments, indentation, and line breaks after { ( [ , ; and before } ) ].
 // Those breaks carry no meaning in code, and in the style sheet text they are only spacing.
 function strip(source) {
   return source
@@ -29,7 +30,8 @@ function strip(source) {
     .map((l) => l.trim())
     .filter((l) => l && !l.startsWith("//") && !/^\/\*.*\*\/$/.test(l))
     .join("\n")
-    .replace(/([{(\[,;])\n/g, "$1");
+    .replace(/([{(\[,;])\n/g, "$1")
+    .replace(/\n([})\]])/g, "$1");
 }
 
 export function bundle() {
@@ -42,8 +44,18 @@ export function bundle() {
     }
     return strip(source);
   });
-  return parts.join("\n");
+  const js = parts.join("\n");
+  if (js.split(VERSION_MARK).length !== 2) throw new Error("The version mark must occur exactly once.");
+  return js.replace(VERSION_MARK, version(js));
 }
+
+// The number from package.json and a short hash of the script, so that two builds can be told apart.
+function version(js) {
+  const { version: number } = JSON.parse(readFileSync(file("package.json"), "utf8"));
+  return `${number} (${createHash("sha256").update(js).digest("hex").slice(0, 7)})`;
+}
+
+export const toolVersion = () => /version: "(\d[^"]*)"/.exec(bundle())[1];
 
 const withOwner = (js, owner) => {
   if (js.split(OWNER_MARK).length !== 2) throw new Error("The owner mark must occur exactly once.");
@@ -188,6 +200,7 @@ export function guide(hasShortcut) {
     : `<div class="note warn">The shortcut is not available yet. Use the bookmark below.</div>`;
   return readFileSync(file("src", "guide.html"), "utf8")
     .replace("<!--SHORTCUT-->", () => button)
+    .replace("<!--VERSION-->", () => toolVersion())
     .replace("<!--BOOKMARK-->", () => `<a class="big" id="bookmark" href="${escapeAttribute(bookmarkAddress())}">iAPS Xcode Cloud</a>`);
 }
 

@@ -24,6 +24,8 @@ export function start() {
     storage: { getItem: (k) => localStorage.getItem(k), setItem: (k, v) => localStorage.setItem(k, v) },
     flow: createFlow({ fetch, uuid: () => crypto.randomUUID() }),
     owner: PRESET_OWNER,
+    browser: globalThis.navigator?.userAgent,
+    copy: (text) => navigator.clipboard.writeText(text),
     onClose: () => frame.remove()
   });
 }

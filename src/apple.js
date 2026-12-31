@@ -19,6 +19,8 @@ const PATHS = {
   repositories: (t) => `/ci/api/teams/${id(t)}/setup-flow/scm-repositories`,
   providers: (t, query) => `/ci/api/teams/${id(t)}/setup-flow/scm-providers?${query}`,
   preflight: (t) => `/ci/api/teams/${id(t)}/onboarding-preflight-v2`,
+  codeServices: (t) => `/ci/api/teams/${id(t)}/scm-providers-v2`,
+  codeService: (t, s) => `/ci/api/teams/${id(t)}/scm-providers/${id(s)}/connection-v2`,
   onboard: (t) => `/ci/api/teams/${id(t)}/onboard-target`,
   productRepos: (t, p) => `/ci/api/teams/${id(t)}/products/${id(p)}/repos-v2`,
   options: (t) => `/ci/api/teams/${id(t)}/configuration-options-v9`,
@@ -26,6 +28,11 @@ const PATHS = {
   number: (t, p) => `/ci/api/teams/${id(t)}/products/${id(p)}/next-build-number`,
   build: (t, p, b) => `/ci/api/teams/${id(t)}/products/${id(p)}/builds/${id(b)}`
 };
+
+// The fixed words of all paths. Anything else in a path is an id.
+export const PATH_WORDS = new Set(
+  Object.values(PATHS).flatMap((make) => make("@", "@", "@").split("?")[0].split("/")).filter((w) => w && w !== "%40")
+);
 
 // Everything that is not a GET changes something, except these two questions sent as POST.
 export function isWrite(method, path) {
@@ -35,14 +42,30 @@ export function isWrite(method, path) {
 
 // Stops the work. Carries what the user needs to see.
 export class StopError extends Error {
-  constructor(message, { status = null, excerpt = "", maybeApplied = false } = {}) {
+  constructor(message, { status = null, excerpt = "", appleMessage = null, maybeApplied = false } = {}) {
     super(message);
     this.name = "StopError";
     this.status = status;
     this.excerpt = String(excerpt).slice(0, 400);
+    this.appleMessage = appleMessage;
     this.maybeApplied = maybeApplied;
+    // Steps finished before this one, when the error came from a series of steps.
+    this.stepsDone = null;
   }
 }
+
+// The text Apple means for people, if the answer has one. Seen as `message` in CI errors.
+export function messageIn(raw) {
+  try {
+    const { message } = JSON.parse(raw);
+    return typeof message === "string" && message ? message : null;
+  } catch {
+    return null;
+  }
+}
+
+// Apple can refuse the fork here although it gave a handle and the preflight had no issues.
+export const isRightsRefusal = (message) => /admin/i.test(message ?? "") && /permission/i.test(message) && /repositor/i.test(message);
 
 // Fails on time even if the request itself never settles.
 export function withTimeout(ms, start) {
@@ -59,15 +82,28 @@ export function withTimeout(ms, start) {
 
 const text = (v) => typeof v === "string" && v !== "";
 
-export function createApple({ fetch, allowWrites = false, timeoutMs = 30000 }) {
-  async function call(what, method, path, { body, okStatuses = [], mayBeEmpty = false } = {}) {
+export function createApple({ fetch, allowWrites = false, timeoutMs = 30000, record = () => {} }) {
+  // Every call that was sent is reported to `record`, whatever became of it.
+  async function call(what, method, path, options = {}) {
+    const trace = { method, path, write: isWrite(method, path), sent: false, status: null, raw: null, failed: true };
+    try {
+      const r = await exchange(what, method, path, options, trace);
+      trace.failed = false;
+      return r;
+    } finally {
+      if (trace.sent) record(trace);
+    }
+  }
+
+  async function exchange(what, method, path, { body, okStatuses = [], mayBeEmpty = false, limitMs = timeoutMs }, trace) {
     const write = isWrite(method, path);
     if (write && !allowWrites) throw new StopError(`Fault in this tool: tried to change something while only reading (${what}).`);
 
     let res;
     let raw;
+    trace.sent = true;
     try {
-      [res, raw] = await withTimeout(timeoutMs, async (signal) => {
+      [res, raw] = await withTimeout(limitMs, async (signal) => {
         const r = await fetch(BASE + path, {
           method,
           signal,
@@ -86,7 +122,10 @@ export function createApple({ fetch, allowWrites = false, timeoutMs = 30000 }) {
       throw new StopError(`No usable answer from Apple (${what}): ${e?.message ?? e}. You may be offline or signed out.`, { maybeApplied: write });
     }
 
-    const stop = (message, maybeApplied = write) => new StopError(`${message} (${what})`, { status: res.status, excerpt: raw, maybeApplied });
+    trace.status = res.status;
+    trace.raw = raw;
+    const stop = (message, maybeApplied = write) =>
+      new StopError(`${message} (${what})`, { status: res.status, excerpt: raw, appleMessage: res.ok ? null : messageIn(raw), maybeApplied });
     // An ended session can answer a call with a redirect to a sign-in page.
     if (res.redirected) throw stop("Apple sent the request to another page. Reload App Store Connect, sign in and start again");
     if (okStatuses.includes(res.status)) return { status: res.status, json: null, raw, stop };
@@ -201,7 +240,7 @@ export function createApple({ fetch, allowWrites = false, timeoutMs = 30000 }) {
         body: { repositories: [{ git_clone_url: cloneUrl, desired_permissions: "admin" }] },
         okStatuses: [400, 404, 409, 422]
       });
-      if (r.json === null) return { handle: null, provider: null, detail: `HTTP ${r.status} ${r.raw.slice(0, 200)}`.trim() };
+      if (r.json === null) return { handle: null, provider: null, detail: `HTTP ${r.status} ${messageIn(r.raw) ?? r.raw.slice(0, 200)}`.trim() };
       need(Array.isArray(r.json) && r.json.length <= 1, r);
       const entry = r.json[0] ?? {};
       const error = entry.error;
@@ -225,6 +264,38 @@ export function createApple({ fetch, allowWrites = false, timeoutMs = 30000 }) {
       if (!address) throw r.stop("Apple offers no page to connect this repository. Check the GitHub user name");
       need(text(address) && address.startsWith("https://"), r);
       return address;
+    },
+
+    // What Apple knows about GitHub for this team and user. One source only, and nothing depends on
+    // it, so a failure is described in the result and never thrown.
+    async gitHubLink(team) {
+      const why = (e) => (e.status === null ? "no answer" : `HTTP ${e.status}${e.status === 200 ? ", unexpected form" : ""}`);
+      const flag = (v) => (typeof v === "boolean" ? v : null);
+      const limitMs = Math.min(timeoutMs, 10000);
+      const link = { problem: null, registered: null, connected: null, username: null, status: null, statusProblem: null };
+      let entry;
+      try {
+        const r = await call("code services", "GET", PATHS.codeServices(team), { limitMs });
+        need(Array.isArray(r.json) && r.json.every((s) => s && typeof s === "object"), r);
+        const found = r.json.filter((s) => /^git_?hub$/i.test(s.provider ?? ""));
+        entry = found.find((s) => s.is_user_connected === true) ?? found[0];
+      } catch (e) {
+        return { ...link, problem: why(e) };
+      }
+      if (!entry) return { ...link, registered: false };
+      link.registered = flag(entry.is_registered);
+      link.connected = flag(entry.is_user_connected);
+      link.username = text(entry.username) ? entry.username : null;
+      if (!text(entry.id) && !Number.isInteger(entry.id)) return { ...link, statusProblem: "no id given" };
+      try {
+        const r = await call("GitHub connection status", "GET", PATHS.codeService(team, String(entry.id)), { limitMs });
+        need(text(r.json?.status), r);
+        const error = r.json.error;
+        link.status = r.json.status + (error ? ` (${(text(error) ? error : JSON.stringify(error)).slice(0, 200)})` : "");
+      } catch (e) {
+        link.statusProblem = why(e);
+      }
+      return link;
     },
 
     async preflightIssues(team, cloneUrl) {
