@@ -5,6 +5,7 @@ import { createHash, X509Certificate } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { minify, minifyCss } from "./minify.mjs";
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const file = (...p) => path.join(ROOT, ...p);
@@ -62,7 +63,14 @@ const withOwner = (js, owner) => {
   return js.replace(OWNER_MARK, () => owner);
 };
 
-export const bookmarkScript = () => `(()=>{"use strict";\n${withOwner(bundle(), "")}\nstart();})();void 0`;
+export const plainBookmarkScript = () => `(()=>{"use strict";\n${withOwner(bundle(), "")}\nstart();})();void 0`;
+
+export function bookmarkScript() {
+  const js = plainBookmarkScript();
+  const css = /const CSS = `([^`$]*)`/.exec(js);
+  if (!css) throw new Error("The style sheet was not found.");
+  return minify(js.replace(css[1], () => minifyCss(css[1])));
+}
 
 // Shortcuts waits for completion(), so it is called even if the form fails to open.
 export const shortcutScript = () =>

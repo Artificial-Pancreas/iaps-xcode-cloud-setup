@@ -1,4 +1,4 @@
-// A stand-in for Apple and GitHub, written only from apple-calls.md. It says nothing about how
+// A stand-in for Apple and GitHub, written only from apple-calls.md, its observed answers included. It says nothing about how
 // the real services behave beyond that file.
 
 export const TEAM = "11111111-aaaa-4bbb-8ccc-000000000001";
@@ -15,7 +15,7 @@ export const REFUSAL = {
   recovery_actions: [{ dismiss_label: "OK" }, { feedback_label: "Provide Feedback", feedback_component: "Xcode Cloud | New Bugs" }],
   should_show_error: true
 };
-const HANDLE = { opaque: ["x", 1] };
+export const HANDLE = { provider: "github", repo_id: "555000111", host: "github.com" };
 
 const reply = (status, body = "", extra = {}) => ({
   status,
@@ -49,6 +49,8 @@ export function fakeWorld(options = {}) {
     refuseProduct: false,
     services: [{ id: "service-000042", provider: "github", provider_display_name: "GitHub", is_registered: true, is_user_connected: true, username: OWNER }],
     connection: { status: "success" },
+    page: { state: "needs_install", web_url: "https://github.com/apps/sample" },
+    ownerType: "User",
     repoUrl: `https://github.com/${OWNER}/iAPS.git`,
     groups: [{ id: GROUP, attributes: { name: "Testers", isInternalGroup: true, hasAccessToAllBuilds: true } }],
     // Branch name -> whether it has the build script.
@@ -61,6 +63,7 @@ export function fakeWorld(options = {}) {
   };
 
   const github = (path, query) => {
+    if (path.startsWith("/users/")) return world.ownerType ? reply(200, { login: path.slice(7), type: world.ownerType }) : reply(403, "limit");
     const m = /^\/repos\/([^/]+)\/iAPS(\/.*)?$/.exec(path);
     const branches = m?.[1] === OWNER ? world.fork : m?.[1] === "Artificial-Pancreas" ? world.upstream : null;
     if (!branches) return reply(404, { message: "Not Found" });
@@ -87,8 +90,11 @@ export function fakeWorld(options = {}) {
     const call = `${method} ${rest}`;
     if (call === "GET apps/find") return world.app && query.get("bundle_id") === world.app.bundle_id ? reply(200, world.app) : reply(404, "");
     if (call === "GET products-v5") return reply(200, { items: world.products });
-    if (call === "POST setup-flow/scm-repositories") return reply(200, world.connected ? [{ repo_handle: HANDLE, provider: "github" }] : [{ provider: "github" }]);
-    if (call === "GET setup-flow/scm-providers") return reply(200, { state: "some_state", web_url: "https://github.com/apps/sample" });
+    if (call === "POST setup-flow/scm-repositories") {
+      const entry = { host_and_port: "github.com", git_clone_url: body.repositories[0].git_clone_url, desired_permissions: "admin", repo_name: "iAPS", authentication_not_required: false, owner_name: OWNER, provider: "github" };
+      return reply(200, [world.connected ? { ...entry, repo_handle: HANDLE } : entry]);
+    }
+    if (call === "GET setup-flow/scm-providers") return reply(200, world.page);
     if (call === "POST onboarding-preflight-v2") return reply(200, { issues: world.issues });
     if (call === "GET scm-providers-v2") return reply(200, world.services);
     if (/^GET scm-providers\/[^/]+\/connection-v2$/.test(call)) return reply(200, world.connection);

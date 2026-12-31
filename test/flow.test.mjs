@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createApple, isRightsRefusal, isWrite } from "../src/apple.js";
 import { createFlow } from "../src/flow.js";
-import { assess, stepText } from "../src/plan.js";
-import { BUNDLE, GROUP, OWNER, PRODUCT, REFUSAL, TEAM, fakeWorld, finishedWorkflow, input, readyWorld, uuids } from "./fake.mjs";
+import { accountHelp, assess, stepText } from "../src/plan.js";
+import { BUNDLE, GROUP, HANDLE, OWNER, PRODUCT, REFUSAL, TEAM, fakeWorld, finishedWorkflow, input, readyWorld, uuids } from "./fake.mjs";
 
 const flowOf = (world, timeoutMs = 2000) => createFlow({ fetch: world.fetch, uuid: uuids(), timeoutMs });
 const checked = async (world, more) => {
@@ -64,7 +64,7 @@ test("Check: GitHub not connected, then connected", async () => {
   const { flow, state, view } = await checked(world);
   assert.equal(view.connect, "needed");
   assert.deepEqual([view.setup, view.start], [null, null]);
-  assert.equal(await flow.connectAddress(state), "https://github.com/apps/sample");
+  assert.equal((await flow.connectPage(state)).address, "https://github.com/apps/sample");
   const asked = world.log.at(-1).query;
   assert.equal(asked.get("git_clone_url"), `https://github.com/${OWNER}/iAPS.git`);
   assert.equal(asked.get("desired_permissions"), "admin");
@@ -143,12 +143,76 @@ test("GitHub and Apple: not connected keeps Connect although there is a handle",
   }
 });
 
-test("GitHub and Apple: another GitHub name", async () => {
-  const { view } = await checked(readyWorld({}, { services: [service({ username: "other-user" })] }));
-  assert.match(view.github.join(" "), /knows you as other-user on GitHub, but the fork belongs to sample-user.*admin rights/);
-  assert.equal(view.connect, "again");
-  const same = await checked(readyWorld({}, { services: [service({ username: "Sample-User" })] }));
-  assert.equal(same.view.github.length, 4);
+const other = { services: [service({ username: "other-user" })] };
+const asksOwner = (world) => world.log.filter((e) => e.path.startsWith("/users/")).length;
+
+test("another GitHub account, personal fork: Set up is not offered and cannot run", async () => {
+  const world = fakeWorld(other);
+  const { flow, state, view } = await checked(world);
+  assert.deepEqual([view.setup, view.start, view.connect], [null, null, "needed"]);
+  assert.match(view.blockers.join(" "), /not offered while Apple knows you as other-user/);
+  assert.equal(world.log.at(-1).host, "api.github.com");
+  const help = accountHelp(view.account);
+  assert.match(help.intro, /knows you on GitHub as other-user, but the fork belongs to sample-user.*sample-user alone/);
+  assert.match(help.steps[0], /as other-user.*Authorized GitHub Apps → Xcode Cloud, and press Revoke/);
+  assert.match(help.steps[1], /in this browser as sample-user\./);
+  assert.equal(help.steps.length, 4);
+  assert.match(help.caution, /password manager.*cancelling halfway still links.*used for Xcode Cloud by another team/);
+  await assert.rejects(flow.setUp(state, null));
+  assert.deepEqual(world.writes(), []);
+  // Solved as on the real account.
+  world.services = [service()];
+  assert.deepEqual(assess(await flow.check(input())).setup, FULL);
+});
+
+test("another GitHub account, organization or unknown owner: a warning only", async () => {
+  for (const [ownerType, words] of [["Organization", /is an organization\. If other-user is an admin/], [null, /If other-user is not one/], ["Bot", /If other-user is not one/]]) {
+    const world = fakeWorld({ ...other, ownerType });
+    const { flow, state, view } = await checked(world);
+    assert.deepEqual([view.setup, view.connect, view.blockers], [FULL, "again", []]);
+    assert.match(accountHelp(view.account).intro, words);
+    assert.match(accountHelp(view.account).steps[1], /as an admin of sample-user\/iAPS/);
+    await flow.setUp(state, null);
+    assert.equal(world.writes().length, 6);
+  }
+});
+
+test("another GitHub account: a finished setup can still start a build", async () => {
+  const { view } = await checked(readyWorld({}, other), { branch: "dev" });
+  assert.deepEqual([view.start, view.blockers], [["start-build"], []]);
+  assert.equal(view.account.known, "other-user");
+});
+
+test("another GitHub account that is no longer linked: nothing to revoke", async () => {
+  const { view } = await checked(fakeWorld({ services: [service({ username: "other-user", is_user_connected: false })] }));
+  const help = accountHelp(view.account);
+  assert.doesNotMatch(help.steps.join(" ") + help.caution, /[Rr]evok/);
+  assert.equal(view.connect, "needed");
+});
+
+test("the same GitHub account in other capitals is no difference, and GitHub is not asked", async () => {
+  const world = fakeWorld({ services: [service({ username: "Sample-User" })] });
+  const { view } = await checked(world);
+  assert.equal(view.account, null);
+  assert.deepEqual(view.setup, FULL);
+  assert.equal(asksOwner(world), 0);
+});
+
+test("Connect GitHub: states with and without a page", async () => {
+  const of = async (page) => {
+    const world = fakeWorld({ page });
+    const { flow, state } = await checked(world);
+    const result = await flow.connectPage(state);
+    assert.deepEqual(world.writes(), []);
+    return result;
+  };
+  assert.deepEqual(await of({ state: "setup_complete", repository: {} }), { state: "setup_complete", address: null });
+  assert.deepEqual(await of({ state: "needs_install", web_url: "https://github.com/x" }), { state: "needs_install", address: "https://github.com/x" });
+  assert.deepEqual(await of({ state: "needs_install", web_url: "/ci/api/x" }), { state: "needs_install", address: "https://appstoreconnect.apple.com/ci/api/x" });
+  assert.deepEqual(await of({ state: "other", info_url: "https://github.com/i" }), { state: "other", address: "https://github.com/i" });
+  assert.deepEqual(await of({ state: "other" }), { state: "other", address: null });
+  assert.deepEqual(await of({}), { state: null, address: null });
+  for (const odd of [[], { web_url: "javascript:x" }, { web_url: 5 }]) await assert.rejects(of(odd), { status: 200 });
 });
 
 test("GitHub and Apple: missing or odd answers never stop Check", async () => {
@@ -236,7 +300,7 @@ test("Set up from nothing: order and bodies", async () => {
   ]);
   const w = world.writes();
   assert.deepEqual(w[0].body, {
-    repo_handle: { opaque: ["x", 1] }, project_name: "Sample iAPS", target_name: "Sample iAPS", target_type: "app",
+    repo_handle: HANDLE, project_name: "Sample iAPS", target_name: "Sample iAPS", target_type: "app",
     deployment_target: "17.6", device_families: ["iPhone"], product_creation_entry_point: "report_navigator"
   });
   assert.equal(w[1].body.content, undefined);

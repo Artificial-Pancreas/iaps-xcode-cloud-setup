@@ -740,3 +740,39 @@ One attempt, on an iPhone, with a public fork on a personal GitHub account whose
   "should_show_error": true
 }
 ```
+
+### Observed later the same day: the cause, and a setup that worked
+
+Same account and phone, Safari, tool version 0.2.0. All ids and names below are invented.
+
+- **Cause of the refusal above:** Apple had the user linked to GitHub as another GitHub account than the fork's owner. A password manager had signed them in to GitHub with a second account during an earlier authorisation. It was cancelled midway, and the identity was linked all the same.
+- **What solved it:** on GitHub, signed in as that other account, Settings → Applications → Authorized GitHub Apps → Xcode Cloud → Revoke. Then sign in to GitHub as the fork's owner, connect again and authorise. After that the whole write sequence of the setup went through, and a build start was accepted and started a build. The answers of that run were not recorded.
+- **`GET {T}/scm-providers-v2`** answers as described under "Related reads": an array, here with one entry holding `id`, `provider`, `provider_display_name`, `is_on_premise`, `is_registered`, `is_user_connected`, `supports_registration_flow`, `register_type` (`"auto"`), `install_type` (`"web"`), `connect_type` (`"web"`), `host`, `username`, `oauth_callback_base_uri`. **`username` is the linked GitHub account.** While Apple refused, `is_user_connected` was `true` and `username` was the other account.
+- **None of the other answers showed the problem.** In that state `connection-v2` gave `{"status":"success"}`, `onboarding-preflight-v2` gave `{"issues":[]}`, and `scm-repositories` gave a `repo_handle`.
+- **`POST {T}/setup-flow/scm-repositories`**, connected:
+
+```json
+[ {
+  "host_and_port": "github.com",
+  "git_clone_url": "https://github.com/OWNER/iAPS.git",
+  "desired_permissions": "admin",
+  "repo_name": "iAPS",
+  "authentication_not_required": false,
+  "owner_name": "OWNER",
+  "provider": "github",
+  "repo_handle": { "provider": "github", "repo_id": "555000111", "host": "github.com" }
+} ]
+```
+
+  After Apple's GitHub App was uninstalled: HTTP 200 with the same entry, without `repo_handle` and without `error`.
+- **`GET {T}/setup-flow/scm-providers?…`**, values of `state` seen so far:
+
+| `state` | Rest of the answer |
+|---|---|
+| `setup_complete` | No `web_url`. `scm_provider` (shaped like an entry of `scm-providers-v2`) and `repository` with `handle` (`provider`, `repo_id`, `host`), `owner_name`, `repo_name`, `owner_avatar_url`. Given also while the wrong account was linked |
+| `needs_install` | `web_url`, pointing at `/ci/api/teams/{teamId}/internal-setup-flow/scm-providers?…` on Apple's host, and `scm_provider` |
+
+  The state after the user's authorisation was revoked was not recorded.
+- **From the shortcut on Apple's page**, calls to `api.github.com` worked, and so did writing to the clipboard.
+
+One more GitHub call the tool uses, from general knowledge: `GET https://api.github.com/users/{name}` → `type`, `User` or `Organization`. **[inf]**

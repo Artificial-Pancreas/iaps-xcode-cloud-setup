@@ -18,7 +18,7 @@ li { margin: 6px 0; }
 <body>
 <h1>Build iAPS with Xcode Cloud</h1>
 
-<div class="note warn"><strong>New and untested.</strong> This tool is being tried on its first real Apple accounts and has not yet completed a setup there. It uses calls that Apple does not document, so it may fail now or stop working at any time. If you are not comfortable with that, wait.</div>
+<div class="note warn"><strong>New.</strong> So far the setup and the start of a build have worked on one real account, from an iPhone with the shortcut. Not confirmed yet: that the finished build reaches TestFlight and installs, that the bookmark works in any browser, and building a branch that does not have the build script itself. The tool uses calls that Apple does not document, so it may stop working at any time. If you are not comfortable with that, wait.</div>
 
 <p>When GitHub is short of Mac computers, browser builds of iAPS wait or fail. Apple has its own build service, Xcode Cloud, inside App Store Connect. This page helps you set it up from an iPhone or any computer. You do not need a Mac.</p>
 
@@ -65,9 +65,9 @@ li { margin: 6px 0; }
 <li><strong>Check.</strong> Always first. It only looks, and tells you what is set up, what is missing, and what would be built. Other buttons appear when there is something for them to do, each with a list of what it will change.</li>
 <li><strong>Connect GitHub.</strong> Opens a new tab. Go through every page; a page may be missing if you have done it before, and the order may differ:
 <ul>
-<li><em>Sign in to GitHub</em>, with the account that owns your fork.</li>
+<li><em>Sign in to GitHub</em>, with the account that owns your fork. If you have more than one GitHub account, open github.com first and look at which one is signed in. A password manager can pick the wrong one without you noticing.</li>
 <li><em>Install Xcode Cloud</em>: if GitHub asks where, pick that same account. Choose <em>Only select repositories</em>, pick <code>iAPS</code>, and confirm. If it is installed already, GitHub shows its settings instead: make sure <code>iAPS</code> is in the list, and save.</li>
-<li><em>Authorize Xcode Cloud</em>: GitHub asks whether Apple may know who you are on GitHub. This is a separate step from choosing the repository. Confirm it.</li>
+<li><em>Authorize Xcode Cloud</em>: GitHub asks whether Apple may know who you are on GitHub. This is a separate step from choosing the repository. <strong>Check the account name on this page before you confirm.</strong> With the wrong account, Apple will refuse the setup, even if you cancel halfway.</li>
 <li><em>Back at Apple</em>: wait until Apple says that GitHub is connected. Do not close the tab before that.</li>
 </ul>
 Then return to the first tab, press Check, and read the part “GitHub and Apple”. If it still says not connected, wait a minute and check again.</li>
@@ -90,13 +90,21 @@ Then return to the first tab, press Check, and read the part “GitHub and Apple
 
 <h2>If something goes wrong</h2>
 <h3>If Set up says you need Admin permission</h3>
-<p>Apple can see your fork but does not accept the GitHub rights it has for you. If this was the first step, nothing was created. Go through these in order:</p>
+<p>The usual cause: Apple has linked you to <strong>another GitHub account</strong> than the one that owns your fork. A password manager can do this without you noticing, and cancelling halfway still links that account. Press <em>Check</em> and read “GitHub and Apple”: the form names the account Apple has. If it is not the owner of the fork:</p>
+<ol>
+<li>Sign in to GitHub with <em>that other account</em>. Open <em>Settings → Applications → Authorized GitHub Apps → Xcode Cloud</em> and press <em>Revoke</em>. If the account is used for Xcode Cloud by another team, this can interrupt it until it is connected again.</li>
+<li>Sign out, and sign in to GitHub in the same browser with the account that owns your fork.</li>
+<li>In the form press <em>Connect GitHub</em>, and check the account name before you authorize.</li>
+<li>Press <em>Check</em> again, then <em>Set up Xcode Cloud</em>.</li>
+</ol>
+<p>If the fork belongs to an organization, the account Apple has must be an admin of the fork.</p>
+<p>If the account is right and Apple still refuses:</p>
 <ol>
 <li>On GitHub, in the account that owns the fork, open <em>Settings → Applications → Installed GitHub Apps → Xcode Cloud → Configure</em>. Your fork must be listed under <em>Repository access</em>.</li>
-<li>Press <em>Check</em> and read “GitHub and Apple”. The GitHub name Apple has for you must be the owner of the fork, or an admin of it.</li>
 <li>Press <em>Connect GitHub</em> again and finish every page until Apple says that it is connected.</li>
 <li>Wait a minute, press <em>Check</em>, and try again.</li>
 </ol>
+<p>If Apple refused at the first step, nothing was created.</p>
 <h3>Asking for help</h3>
 <p>After Check, and after any error, the form has a button <em>Copy details</em>. It copies a text with the tool version, the date, your browser, the steps, the address and result of each request to Apple, and Apple's answers about GitHub. Your GitHub name and the branch are readable. Team ids and names, emails, tokens and other ids are masked. Look through it, then send it to us. The tool sends nothing itself.</p>
 

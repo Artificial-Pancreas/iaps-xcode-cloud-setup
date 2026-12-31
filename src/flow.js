@@ -3,7 +3,7 @@ import { PATH_WORDS, StopError, createApple } from "./apple.js";
 import { createGitHub } from "./github.js";
 import { createJournal } from "./report.js";
 import {
-  assess, chooseGroups, findProduct, highestBuild, isBuildable, manualPlan, newWorkflow, nextBuildNumber,
+  accountMismatch, assess, chooseGroups, findProduct, highestBuild, isBuildable, manualPlan, newWorkflow, nextBuildNumber,
   planBranch, recogniseWorkflow, repositoryMatch, stepText, toArchive, variablesMatch, withGroups, withVariables
 } from "./plan.js";
 
@@ -64,7 +64,7 @@ export function createFlow({ fetch, uuid, timeoutMs }) {
     const { owner, bundleId, branch } = input;
     const state = {
       input, bundleId, branch, fork: `${owner}/${CONFIG.repo}`,
-      app: null, appId: null, highest: 0, connected: false, connectDetail: null, handle: null, provider: null, link: null, issues: [],
+      app: null, appId: null, highest: 0, connected: false, connectDetail: null, handle: null, provider: null, link: null, ownerKind: null, issues: [],
       product: null, productProblem: null, workflow: null, foreign: null, otherWorkflows: [], nextNumber: null,
       repository: null, groupChoice: { kind: "none", groups: [] }, plan: { kind: "unknown", why: "not asked" }
     };
@@ -106,6 +106,7 @@ export function createFlow({ fetch, uuid, timeoutMs }) {
       state.provider = repo.provider;
       state.link = await reader.gitHubLink(team.id);
       if (state.link.username) journal.know({ keep: [state.link.username] });
+      if (accountMismatch(state)) state.ownerKind = await github.ownerKind(owner);
       if (state.connected && !state.product && !state.productProblem) state.issues = await reader.preflightIssues(team.id, cloneUrl(owner));
       state.groupChoice = chooseGroups(await reader.internalGroups(state.appId), input.groupId);
     }
@@ -115,7 +116,11 @@ export function createFlow({ fetch, uuid, timeoutMs }) {
     return state;
   }
 
-  const connectAddress = (state) => (journal.note("Connect GitHub"), reader.connectAddress(state.input.teamId, cloneUrl(state.input.owner), state.provider));
+  async function connectPage(state) {
+    const page = await reader.connectPage(state.input.teamId, cloneUrl(state.input.owner), state.provider);
+    journal.note(`Connect GitHub: state ${page.state ?? "not given"}, ${page.address ? "with" : "without"} a page`);
+    return page;
+  }
 
   // Reads everything again and goes on only if the button would still do what the user was shown.
   async function confirmUnchanged(shown, input, action) {
@@ -242,5 +247,5 @@ export function createFlow({ fetch, uuid, timeoutMs }) {
     await runSteps(assess(state).start, run, state, progress);
   }
 
-  return { loadTeams, check, connectAddress, setUp, startBuild, note: journal.note, report: journal.text };
+  return { loadTeams, check, connectPage, setUp, startBuild, note: journal.note, report: journal.text };
 }

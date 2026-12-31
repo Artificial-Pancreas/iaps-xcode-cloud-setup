@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { test } from "node:test";
 import vm from "node:vm";
-import { SHORTCUT_FILE, bookmarkAddress, bookmarkScript, guide, plist, shortcut, shortcutHash, shortcutScript } from "../build.mjs";
+import { SHORTCUT_FILE, bookmarkAddress, bookmarkScript, guide, plainBookmarkScript, plist, shortcut, shortcutHash, shortcutScript } from "../build.mjs";
 import { APPLE_ID, BUNDLE, OWNER, PRODUCT, REFUSAL, TEAM, fakePage, fakeWorld, readyWorld, settle, uuids } from "./fake.mjs";
 
 const HOST = "iaps-xcode-cloud-form";
@@ -142,9 +142,44 @@ test("the form: Apple refuses the GitHub rights", async () => {
   assert.match(text, /^iAPS Xcode Cloud setup tool \d+\.\d+\.\d+ \([0-9a-f]{7}\)\nDate: 20.*\nBrowser: Sample Browser 1\.0\n/);
   assert.match(text, /\* Set up Xcode Cloud\n/);
   assert.match(text, /POST \/ci\/api\/teams\/…0001\/onboard-target -> HTTP 400\n    \{"message":"You must have .Admin. permission to the repository .https:\/\/github\.com\/sample-user\/iAPS\.git/);
-  assert.match(text, /"repo_handle":"<object with opaque>"/);
+  assert.match(text, /"repo_handle":"<object with provider, repo_id, host>"/);
   assert.match(text, /scm-providers\/…0042\/connection-v2 -> HTTP 200\n    \{"status":"success"\}/);
   for (const secret of [TEAM, APPLE_ID, BUNDLE, "Sample Team", "example.invalid", "X-Requested-With"]) assert.equal(text.includes(secret), false, secret);
+});
+
+test("the form: a refusal while another account is linked shows that cause", async () => {
+  const services = [{ id: "service-000042", provider: "github", is_registered: true, is_user_connected: true, username: "other-user" }];
+  const p = await open(fakeWorld({ refuseProduct: true, services, ownerType: "Organization" }));
+  p.find("owner").value = OWNER;
+  await p.click("check");
+  assert.match(p.find("account").words, /knows you on GitHub as other-user/);
+  await p.click("setup");
+  const words = p.find("log").words;
+  assert.match(words, /Nothing was created\. Apple knows you on GitHub as other-user.*press Revoke.*password manager.*Apple says/);
+  assert.doesNotMatch(words, /Installed GitHub Apps/);
+});
+
+test("the form: another account on a personal fork; Connect finds nothing to open", async () => {
+  const services = [{ id: "service-000042", provider: "github", is_registered: true, is_user_connected: true, username: "other-user" }];
+  const p = await open(fakeWorld({ services, page: { state: "setup_complete" } }));
+  p.find("owner").value = OWNER;
+  await p.click("check");
+  assert.equal(p.find("setup"), null);
+  await p.click("connect");
+  assert.equal(p.find("connect-link"), null);
+  assert.match(p.root().words, /Apple considers sample-user\/iAPS connected, so there is no page to open\. Apple knows you on GitHub as other-user/);
+  assert.match(p.find("report").value, /Connect GitHub: state setup_complete, without a page/);
+});
+
+test("the form: Connect without a page and without another account", async () => {
+  for (const [page, words] of [[{ state: "setup_complete" }, /no page to open\. Press Check/], [{ state: "odd_state" }, /“odd_state”.*Installed GitHub Apps/], [{}, /“not given”/]]) {
+    const p = await open(fakeWorld({ page }));
+    p.find("owner").value = OWNER;
+    await p.click("check");
+    await p.click("connect");
+    assert.match(p.root().words, words);
+    assert.doesNotMatch(p.root().words, /user name\. /);
+  }
 });
 
 test("the form: a later refusal does not claim that nothing was created", async () => {
@@ -227,7 +262,7 @@ test("the bookmark address decodes to the script", () => {
   assert.ok(address.startsWith("javascript:"));
   assert.match(address, /^[ -~]*$/);
   assert.equal(decodeURIComponent(address.slice(11)), bookmarkScript());
-  assert.ok(address.length < 64000);
+  assert.ok(address.length < 60000);
 });
 
 test("docs/ matches the source", () => {
@@ -242,4 +277,15 @@ test("no test data or address of ours in the scripts", () => {
   for (const t of [APPLE_ID, OWNER]) assert.equal(script.includes(t), false);
   const hosts = [...script.matchAll(/https:\/\/([\w.-]+)/g)].map((m) => m[1]);
   assert.deepEqual([...new Set(hosts)].sort(), ["api.github.com", "github.com"]);
+});
+
+test("the unshortened bookmark script behaves the same", async () => {
+  const run = async (script) => {
+    const world = fakeWorld();
+    const p = await open(world, script);
+    p.find("owner").value = OWNER;
+    for (const id of ["check", "setup", "start"]) await p.click(id);
+    return [world.log.map(({ host, method, path, body }) => [host, method, path, body]), p.root().words, p.find("report").value.replace(/Date:.*/, "")];
+  };
+  assert.deepEqual(await run(bookmarkScript()), await run(plainBookmarkScript()));
 });

@@ -251,7 +251,8 @@ export function createApple({ fetch, allowWrites = false, timeoutMs = 30000, rec
       };
     },
 
-    async connectAddress(team, cloneUrl, provider) {
+    // { state, address }: the state Apple names, and the page to open if there is one.
+    async connectPage(team, cloneUrl, provider) {
       const query = new URLSearchParams({
         git_clone_url: cloneUrl,
         // The sources use different values here; this one is reported to work.
@@ -260,10 +261,10 @@ export function createApple({ fetch, allowWrites = false, timeoutMs = 30000, rec
       });
       if (provider) query.set("provider", provider);
       const r = await call("GitHub connection page", "GET", PATHS.providers(team, query));
-      const address = r.json?.web_url || r.json?.info_url;
-      if (!address) throw r.stop("Apple offers no page to connect this repository. Check the GitHub user name");
-      need(text(address) && address.startsWith("https://"), r);
-      return address;
+      need(r.json && typeof r.json === "object" && !Array.isArray(r.json), r);
+      const address = r.json.web_url || r.json.info_url || null;
+      need(address === null || (text(address) && /^(https:\/\/|\/)/.test(address)), r);
+      return { state: text(r.json.state) ? r.json.state : null, address: address?.startsWith("/") ? BASE + address : address };
     },
 
     // What Apple knows about GitHub for this team and user. One source only, and nothing depends on

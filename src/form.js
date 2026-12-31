@@ -1,6 +1,6 @@
 import { CONFIG } from "./config.js";
 import { StopError, isRightsRefusal } from "./apple.js";
-import { assess, chooseGroups, cleanBranch, cleanBundleId, cleanOwner, defaultBundleId, planText, stepText } from "./plan.js";
+import { RIGHTS_CHECKS, accountHelp, accountMismatch, assess, chooseGroups, cleanBranch, cleanBundleId, cleanOwner, defaultBundleId, planText, stepText } from "./plan.js";
 
 export const HOST_ID = "iaps-xcode-cloud-form";
 const STORE = "iaps-xcode-cloud.";
@@ -131,17 +131,20 @@ export function openForm({ document, storage, flow, owner = "", browser = "unkno
     }
   }
 
-  function explain(e) {
+  // What to do about GitHub rights: the known cause if the accounts differ, else the general checks.
+  function advice(account) {
+    if (!account) return [h("p", {}, "Go through these in order:"), numbered(RIGHTS_CHECKS)];
+    const help = accountHelp(account);
+    return [h("p", {}, help.intro), numbered(help.steps), h("p", { className: "small" }, help.caution)];
+  }
+
+  function explain(e, account) {
     const parts = [h("p", {}, e instanceof StopError ? e.message : `Fault in this tool: ${e?.message ?? e}`)];
     if (isRightsRefusal(e?.appleMessage)) {
       parts.push(
         h("p", {}, "Apple does not accept the GitHub rights it has for your fork. ",
-          e.stepsDone ? "The steps marked as done stay; this one was not made." : "Nothing was created.", " Go through these in order:"),
-        h("ol", {},
-          h("li", {}, "On GitHub open Settings → Applications → Installed GitHub Apps → Xcode Cloud → Configure, in the account that owns the fork. The fork must be listed under Repository access."),
-          h("li", {}, "Press Check here and look at “GitHub and Apple”. The GitHub name Apple has for you must be the owner of the fork, or an admin of it."),
-          h("li", {}, "After Check press Connect GitHub again, and finish every page until Apple says that it is connected."),
-          h("li", {}, "Wait a minute, press Check and try again.")));
+          e.stepsDone ? "The steps marked as done stay; this one was not made." : "Nothing was created."),
+        ...advice(account));
     }
     if (e?.appleMessage) parts.push(h("p", { className: "says" }, h("b", {}, `Apple says: ${e.appleMessage}`)));
     if (e?.maybeApplied) parts.push(h("p", {}, "The change may or may not have been made. Press Check to see before you try again."));
@@ -160,8 +163,9 @@ export function openForm({ document, storage, flow, owner = "", browser = "unkno
     try {
       await work();
     } catch (e) {
+      const account = accountMismatch(state);
       forget();
-      say("bad", ...explain(e));
+      say("bad", ...explain(e, account));
       flow.note(`Stopped: ${e?.message ?? e}${e?.status ? ` HTTP ${e.status}` : ""}`);
       showReport();
     }
@@ -213,9 +217,10 @@ export function openForm({ document, storage, flow, owner = "", browser = "unkno
     showReport();
   }
 
+  const numbered = (list) => h("ol", {}, ...list.map((t) => h("li", {}, t)));
   const items = (list) => h("ul", {}, ...list.map((t) => h("li", {}, t)));
   const willDo = (steps) =>
-    h("div", {}, h("p", {}, "The button below will, in this order:"), h("ol", {}, ...steps.map((s) => h("li", {}, stepText(s, state)))));
+    h("div", {}, h("p", {}, "The button below will, in this order:"), numbered(steps.map((s) => stepText(s, state))));
 
   function show() {
     const a = assess(state);
@@ -224,6 +229,7 @@ export function openForm({ document, storage, flow, owner = "", browser = "unkno
     refreshGroupChoice = () => {};
     const out = [h("h2", {}, "What was found"), items(a.facts)];
     if (a.github.length) out.push(h("h2", {}, "GitHub and Apple"), h("div", { id: "github" }, items(a.github)));
+    if (a.account) out.push(h("div", { id: "account", className: a.account.ownerKind === "user" ? "box bad" : "box" }, ...advice(a.account)));
     if (a.notes.length) out.push(items(a.notes));
     for (const b of a.blockers) out.push(h("div", { className: "box bad" }, b));
     out.push(h("h2", {}, "What would be built"), h("div", { className: "box", id: "plan" }, a.build));
@@ -246,10 +252,19 @@ export function openForm({ document, storage, flow, owner = "", browser = "unkno
       const place = h("div", {});
       out.push(
         h("h2", {}, a.connect === "needed" ? "Next: connect GitHub" : "If Apple refuses your fork: connect GitHub again"),
-        h("p", {}, `Sign in to GitHub as an admin of ${state.fork}, give Apple's Xcode Cloud app access to that repository, authorize it when GitHub asks, and go on until Apple says it is connected. This page is not told when you are done: come back to this tab and press Check.`),
+        h("p", {}, `Sign in to GitHub as an admin of ${state.fork} and check which account GitHub shows. Give Apple's Xcode Cloud app access to that repository, authorize it when GitHub asks, and go on until Apple says it is connected. This page is not told when you are done: come back to this tab and press Check.`),
         button("connect", "Connect GitHub", async () => {
-          const address = await flow.connectAddress(shown);
-          place.replaceChildren(h("a", { id: "connect-link", className: "link", href: address, target: "_blank", rel: "noopener" }, "Open the connection page in a new tab"));
+          const page = await flow.connectPage(shown);
+          if (page.address) {
+            place.replaceChildren(h("a", { id: "connect-link", className: "link", href: page.address, target: "_blank", rel: "noopener" }, "Open the connection page in a new tab"));
+          } else if (page.state === "setup_complete") {
+            place.replaceChildren(h("div", { className: "box" },
+              h("p", {}, `Apple considers ${shown.fork} connected, so there is no page to open.`),
+              ...(a.account ? advice(a.account) : [h("p", {}, "Press Check and go on from there.")])));
+          } else {
+            place.replaceChildren(h("div", { className: "box" },
+              h("p", {}, `Apple gives no page to open. It calls the state of this connection “${page.state ?? "not given"}”.`), ...advice(a.account)));
+          }
         }),
         place);
     }

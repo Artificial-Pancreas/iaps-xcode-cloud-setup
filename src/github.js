@@ -11,7 +11,7 @@ export function createGitHub({ fetch, timeoutMs = 15000 }) {
   async function ask(path, accept = "application/vnd.github+json") {
     try {
       const [res, raw] = await withTimeout(timeoutMs, async (signal) => {
-        const r = await fetch(`https://api.github.com/repos/${path}`, {
+        const r = await fetch(`https://api.github.com/${path}`, {
           method: "GET",
           signal,
           credentials: "omit",
@@ -42,7 +42,7 @@ export function createGitHub({ fetch, timeoutMs = 15000 }) {
     return { found: null };
   }
 
-  const repo = (owner) => `${encodeURIComponent(owner)}/${CONFIG.repo}`;
+  const repo = (owner) => `repos/${encodeURIComponent(owner)}/${CONFIG.repo}`;
 
   // GitHub follows old names of renamed accounts, repositories and branches, so names are compared.
   async function hasRepository(owner) {
@@ -101,5 +101,11 @@ export function createGitHub({ fetch, timeoutMs = 15000 }) {
     return done();
   }
 
-  return { branchFacts };
+  // "user", "organization", or null when GitHub does not say.
+  async function ownerKind(owner) {
+    const r = await askJson(`users/${encodeURIComponent(owner)}`, (j) => typeof j?.type === "string");
+    return r.found ? ({ User: "user", Organization: "organization" }[r.json.type] ?? null) : null;
+  }
+
+  return { branchFacts, ownerKind };
 }

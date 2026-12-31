@@ -360,8 +360,44 @@ export function planText(state) {
 
 const differs = (a, b) => a.toLowerCase() !== b.toLowerCase();
 
+// Set when Apple has the user linked to another GitHub account than the fork's owner.
+export function accountMismatch(state) {
+  const known = state?.link?.username;
+  if (!known || !differs(known, state.input.owner)) return null;
+  return { known, owner: state.input.owner, fork: state.fork, ownerKind: state.ownerKind, linked: state.link.connected !== false };
+}
+
+// The explanation and the steps that solved this on a real account.
+export function accountHelp({ known, owner, fork, ownerKind, linked }) {
+  const why = {
+    user: `Apple accepts only an admin of the fork, and for a personal fork that is ${owner} alone.`,
+    organization: `${owner} is an organization. If ${known} is an admin of the fork there, all is well. If not:`
+  }[ownerKind] ?? `Apple accepts only an admin of the fork. If ${known} is not one:`;
+  const steps = [
+    `Sign in to GitHub as ${known}. Open Settings → Applications → Authorized GitHub Apps → Xcode Cloud, and press Revoke.`,
+    `Sign out, then sign in to GitHub in this browser as ${ownerKind === "user" ? owner : `an admin of ${fork}`}.`,
+    "Press Connect GitHub here. Look at which account GitHub shows before you authorize.",
+    "Come back and press Check."
+  ];
+  return {
+    intro: `Apple knows you on GitHub as ${known}, but the fork belongs to ${owner}. ${why}`,
+    steps: linked ? steps : steps.slice(1),
+    caution:
+      "A password manager can sign you in to GitHub with another account without you noticing, and cancelling halfway still links that account." +
+      (linked ? ` If ${known} is used for Xcode Cloud by another team, revoking can interrupt that until it is connected again.` : "")
+  };
+}
+
+// For a refusal without a known cause.
+export const RIGHTS_CHECKS = [
+  "On GitHub open Settings → Applications → Installed GitHub Apps → Xcode Cloud → Configure, in the account that owns the fork. The fork must be listed under Repository access.",
+  "Press Check here and look at “GitHub and Apple”. The GitHub name Apple has for you must be the owner of the fork, or an admin of it.",
+  "After Check press Connect GitHub again, and finish every page until Apple says that it is connected.",
+  "Wait a minute, press Check and try again."
+];
+
 // What Apple says about GitHub, in plain words. `link` comes from gitHubLink.
-export function linkText(link, owner) {
+export function linkText(link) {
   if (link.problem) return [`Whether Apple has you connected to GitHub could not be read (${link.problem}).`];
   const say = (v, yes, no, unknown) => (v === true ? yes : v === false ? no : unknown);
   const lines = [
@@ -374,9 +410,6 @@ export function linkText(link, owner) {
   if (link.connected === false) {
     lines.push("Finish Connect GitHub first, including the page where GitHub asks you to authorize Xcode Cloud. Giving access to the repository alone is not enough. Until then Apple will probably refuse the setup.");
   }
-  if (link.username && differs(link.username, owner)) {
-    lines.push(`Apple knows you as ${link.username} on GitHub, but the fork belongs to ${owner}. The account Apple knows must have admin rights on the fork. If ${link.username} is not the right account, sign in to GitHub as ${owner} and press Connect GitHub.`);
-  }
   return lines;
 }
 
@@ -385,7 +418,7 @@ export function assess(state) {
   const facts = [];
   const blockers = [];
   const notes = [];
-  const out = { facts, blockers, notes, build: planText(state), github: [], connect: null, setup: null, start: null, askGroup: false, askManual: false };
+  const out = { facts, blockers, notes, build: planText(state), github: [], account: null, connect: null, setup: null, start: null, askGroup: false, askManual: false };
   const { product, workflow, plan } = state;
 
   if (!state.app) {
@@ -398,10 +431,12 @@ export function assess(state) {
       ? `GitHub: Xcode Cloud can read ${state.fork}.`
       : `GitHub: Xcode Cloud cannot read ${state.fork} yet.${state.connectDetail ? ` Apple says: ${state.connectDetail}` : ""}`
   );
-  if (state.link) out.github = linkText(state.link, state.input.owner);
+  if (state.link) out.github = linkText(state.link);
+  out.account = accountMismatch(state);
+  const wrongAccount = out.account?.ownerKind === "user";
   // "needed" when something is missing; "again" while Apple can still refuse the fork.
-  if (!state.connected || state.link?.connected === false || state.link?.registered === false) out.connect = "needed";
-  else if (!product || (state.link?.username && differs(state.link.username, state.input.owner))) out.connect = "again";
+  if (!state.connected || state.link?.connected === false || state.link?.registered === false || wrongAccount) out.connect = "needed";
+  else if (!product || out.account) out.connect = "again";
 
   if (state.productProblem === "several") blockers.push("Xcode Cloud lists more than one entry for this app. The tool cannot tell which one to use and changes nothing.");
   if (state.productProblem === "too-many") blockers.push("This team has so many Xcode Cloud entries that yours may be missing from Apple's list. The tool changes nothing.");
@@ -436,6 +471,10 @@ export function assess(state) {
 
   const steps = setupSteps(state);
   if (steps.length) {
+    if (wrongAccount) {
+      blockers.push(`Set up is not offered while Apple knows you as ${out.account.known}, because Apple would refuse it. Follow the steps under “GitHub and Apple”.`);
+      return out;
+    }
     const needsGroup = steps.includes("create-workflow") || steps.includes("add-group");
     if (needsGroup && state.groupChoice.kind === "none") {
       blockers.push("The app has no internal TestFlight group. In App Store Connect open the app, then TestFlight, press + beside Internal Testing, add yourself, and check again.");
