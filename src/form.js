@@ -1,6 +1,6 @@
 import { CONFIG } from "./config.js";
 import { StopError, isRightsRefusal } from "./apple.js";
-import { RIGHTS_CHECKS, accountHelp, accountMismatch, assess, chooseGroups, cleanBranch, cleanBundleId, cleanOwner, defaultBundleId, planText, stepText } from "./plan.js";
+import { RIGHTS_CHECKS, accountHelp, accountMismatch, assess, chooseGroups, cleanAudience, cleanBranch, cleanBundleId, cleanOwner, defaultBundleId, planText, stepText } from "./plan.js";
 
 export const HOST_ID = "iaps-xcode-cloud-form";
 const STORE = "iaps-xcode-cloud.";
@@ -47,14 +47,19 @@ export function openForm({ document, storage, flow, owner = "", browser = "unkno
   let state = null;
   let manual = null;
   let ownBundleId = false;
+  let ownAudience = false;
   let busy = false;
 
   const plain = { type: "text", autocapitalize: "none", autocomplete: "off", spellcheck: false };
   const field = (id, props) => h("input", { id, ...plain, ...props });
-  const teamBox = h("select", { id: "team", onchange: () => { ownBundleId = false; fillBundleId(); forget(); } });
+  const teamBox = h("select", { id: "team", onchange: () => { ownBundleId = false; fillFromTeam(); forget(); } });
   const ownerBox = field("owner", { value: cleanOwner(owner) ?? load("owner"), placeholder: "your GitHub name", oninput: () => forget() });
   const branchBox = field("branch", { value: load("branch") || "main", oninput: () => forget() });
-  const bundleBox = field("bundle", { value: "", oninput: () => { ownBundleId = true; forget(); } });
+  const bundleBox = field("bundle", { value: "", oninput: () => { ownBundleId = true; ownAudience = false; forget(); } });
+  const audienceBox = h("select", { id: "audience", onchange: () => { ownAudience = true; forget(); } },
+    h("option", { value: "internal" }, "internal testers only (recommended)"),
+    h("option", { value: "external" }, "internal and external testers"));
+  audienceBox.value = "internal";
   const teamLabel = h("label", { hidden: true }, "Team", teamBox);
   const checkButton = h("button", { id: "check", onclick: () => act(runCheck) }, "Check (changes nothing)");
   const closeButton = h("button", { id: "close", className: "quiet", onclick: () => close() }, "Close");
@@ -76,6 +81,8 @@ export function openForm({ document, storage, flow, owner = "", browser = "unkno
       h("label", {}, `GitHub user name (owner of the ${CONFIG.repo} fork)`, ownerBox),
       h("label", {}, "Branch to build", branchBox),
       h("label", {}, "Bundle id of your app, as in TestFlight", bundleBox),
+      h("label", {}, "Builds for", audienceBox),
+      h("p", { className: "small" }, "Internal testers are people in your App Store Connect team. For others, choose the second. You then add each build to your external group by hand in App Store Connect, and Apple reviews the first build of a version before they get it."),
       checkButton, log, result, details,
       h("p", { className: "small", id: "version" }, `Version ${CONFIG.version}`)));
 
@@ -109,9 +116,14 @@ export function openForm({ document, storage, flow, owner = "", browser = "unkno
 
   const savedBundleId = (team) => cleanBundleId(load(`bundle.${team.appleId}`));
 
-  function fillBundleId() {
+  const savedAudience = (team) => cleanAudience(load(`testers.${team.appleId}`));
+
+  function fillFromTeam() {
     const team = teams.find((t) => t.id === teamBox.value);
-    if (team && !ownBundleId) bundleBox.value = savedBundleId(team) || defaultBundleId(team.appleId);
+    if (!team) return;
+    ownAudience = false;
+    audienceBox.value = savedAudience(team) ?? "internal";
+    if (!ownBundleId) bundleBox.value = savedBundleId(team) || defaultBundleId(team.appleId);
   }
 
   const say = (kind, ...content) => log.append(h("div", { className: `box ${kind}` }, ...content));
@@ -158,7 +170,7 @@ export function openForm({ document, storage, flow, owner = "", browser = "unkno
   async function act(work) {
     if (busy) return;
     busy = true;
-    const controls = () => [teamBox, ownerBox, branchBox, bundleBox, checkButton, closeButton, ...buttons];
+    const controls = () => [teamBox, ownerBox, branchBox, bundleBox, audienceBox, checkButton, closeButton, ...buttons];
     controls().forEach((c) => (c.disabled = true));
     log.replaceChildren(h("p", {}, "Working… keep this page open."));
     const waiting = log.firstChild;
@@ -192,7 +204,7 @@ export function openForm({ document, storage, flow, owner = "", browser = "unkno
     teamBox.replaceChildren(...teams.map((t) => h("option", { value: t.id }, `${t.name} (${t.appleId})`)));
     teamBox.value = found.activeId ?? teams[0].id;
     teamLabel.hidden = teams.length < 2;
-    fillBundleId();
+    fillFromTeam();
   }
 
   function readInput() {
@@ -206,7 +218,8 @@ export function openForm({ document, storage, flow, owner = "", browser = "unkno
     branchBox.value = branch;
     save("owner", name);
     save("branch", branch);
-    return { teamId: teamBox.value, owner: name, branch, bundleId, savedBundleId: savedBundleId(teams.find((t) => t.id === teamBox.value)), groupId: null, manual };
+    const team = teams.find((t) => t.id === teamBox.value);
+    return { teamId: team.id, owner: name, branch, bundleId, savedBundleId: savedBundleId(team), audience: ownAudience ? audienceBox.value : null, savedAudience: savedAudience(team), groupId: null, manual };
   }
 
   async function runCheck() {
@@ -216,7 +229,12 @@ export function openForm({ document, storage, flow, owner = "", browser = "unkno
     const input = readInput();
     state = await flow.check(input);
     // Kept only once Apple has confirmed it, so that a typing mistake is not remembered.
-    if (state.app) save(`bundle.${teams.find((t) => t.id === input.teamId).appleId}`, input.bundleId);
+    if (state.app) {
+      const { appleId } = teams.find((t) => t.id === input.teamId);
+      save(`bundle.${appleId}`, input.bundleId);
+      save(`testers.${appleId}`, state.audience);
+      audienceBox.value = state.audience;
+    }
     show();
     showReport();
   }

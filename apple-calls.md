@@ -776,3 +776,7 @@ Same account and phone, Safari, tool version 0.2.0. All ids and names below are 
 - **From the shortcut on Apple's page**, calls to `api.github.com` worked, and so did writing to the clipboard.
 
 One more GitHub call the tool uses, from general knowledge: `GET https://api.github.com/users/{name}` → `type`, `User` or `Organization`. **[inf]**
+
+### Observed with version 0.3.1, 2026-12-31
+
+- A workflow with `distribution_type` `testFlightInternalOnly` and the post-action `testFlight_internal` as described above delivered its build to the internal group. App Store Connect shows the build as "Testing" with the label "Internal". Such a build cannot be added to external groups.

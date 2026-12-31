@@ -46,7 +46,7 @@ test("the form: check, set up, start", async () => {
   assert.equal(p.find("start"), null);
   assert.match(p.root().words, /If Apple refuses your fork: connect GitHub again/);
   assert.deepEqual(world.writes(), []);
-  assert.deepEqual(p.page.stored, { "iaps-xcode-cloud.owner": OWNER, "iaps-xcode-cloud.branch": "main", [`iaps-xcode-cloud.bundle.${APPLE_ID}`]: BUNDLE });
+  assert.deepEqual(p.page.stored, { "iaps-xcode-cloud.owner": OWNER, "iaps-xcode-cloud.branch": "main", [`iaps-xcode-cloud.bundle.${APPLE_ID}`]: BUNDLE, [`iaps-xcode-cloud.testers.${APPLE_ID}`]: "internal" });
 
   await p.click("setup");
   assert.equal(world.writes().length, 6);
@@ -87,6 +87,31 @@ test("the form: another bundle id is shown, carried to the build, and remembered
   await p.click("check");
   assert.match(p.root().words, new RegExp(`It does have ${CUSTOM}`));
   assert.equal(p.page.stored[key], CUSTOM);
+});
+
+test("the form: choice of testers follows the workflow, can be changed, and is remembered", async () => {
+  const world = readyWorld();
+  const kind = () => world.workflows[PRODUCT]["flow-1"].actions[0].archive_config.distribution_type;
+  world.workflows[PRODUCT]["flow-1"].actions[0].archive_config.distribution_type = "testFlightExternalAndAppStore";
+  const p = await open(world);
+  p.find("owner").value = OWNER;
+  assert.equal(p.find("audience").value, "internal");
+  await p.click("check");
+  assert.equal(p.find("audience").value, "external");
+  p.find("audience").value = "internal";
+  p.find("audience").fire("change");
+  assert.equal(p.find("start"), null);
+  await p.click("check");
+  assert.match(p.root().words, /Change the workflow so that builds are for internal testers only/);
+  await p.click("start");
+  assert.equal(kind(), "testFlightInternalOnly");
+  assert.equal(world.builds.length, 1);
+
+  p.page.stored[`iaps-xcode-cloud.testers.${APPLE_ID}`] = "external";
+  p.find("close").click();
+  p.run();
+  await p.idle();
+  assert.equal(p.find("audience").value, "external");
 });
 
 test("the form: editing a field withdraws the buttons", async () => {
@@ -292,7 +317,8 @@ test("the bookmark address decodes to the script", () => {
   assert.ok(address.startsWith("javascript:"));
   assert.match(address, /^[ -~]*$/);
   assert.equal(decodeURIComponent(address.slice(11)), bookmarkScript());
-  assert.ok(address.length < 60000);
+  // Below the 65,536 characters Firefox is believed to allow, with some room.
+  assert.ok(address.length < 64000);
 });
 
 // Guards the published files, so it needs a build after every change in src/. No other test reads docs/.

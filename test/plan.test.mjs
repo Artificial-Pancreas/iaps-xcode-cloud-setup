@@ -78,7 +78,7 @@ test("variables: a doubled name ends up once", () => {
 
 test("workflow recognition", () => {
   const see = (more) => plan.recogniseWorkflow(finishedWorkflow(more));
-  assert.deepEqual(see(), { ours: true, differences: [], stage: "archive", hasGroup: true });
+  assert.deepEqual(see(), { ours: true, differences: [], stage: "archive", audience: "internal", hasGroup: true });
   assert.equal(see({ xcode_version: "other", locked: true, start_conditions: { ...finishedWorkflow().start_conditions, branch: null } }).ours, true);
   assert.equal(see({ post_actions: [] }).hasGroup, false);
   assert.equal(see({ description: "" }).ours, false);
@@ -93,7 +93,7 @@ test("new workflow becomes the finished one", () => {
   const first = plan.newWorkflow({ repoId: "repo-1", xcodeVersion: { kind: "latest" }, macosVersion: "26", uuid });
   assert.equal(first.actions[0].action_type, "build");
   assert.equal(plan.recogniseWorkflow(first).stage, "build");
-  const last = plan.withGroups(plan.toArchive(first), ["group-1"], uuid);
+  const last = plan.withGroups(plan.toArchive(first, "internal"), ["group-1"], uuid);
   const wanted = finishedWorkflow();
   wanted.actions[0].id = first.actions[0].id;
   wanted.post_actions[0].id = last.post_actions[0].id;

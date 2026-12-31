@@ -18,7 +18,7 @@ li { margin: 6px 0; }
 <body>
 <h1>Build iAPS with Xcode Cloud</h1>
 
-<div class="note warn"><strong>New.</strong> So far the setup and the start of a build have worked on one real account, from an iPhone with the shortcut. Not confirmed yet: that the finished build reaches TestFlight and installs, that the bookmark works in any browser, and building a branch that does not have the build script itself. The tool uses calls that Apple does not document, so it may stop working at any time. If you are not comfortable with that, wait.</div>
+<div class="note warn"><strong>New.</strong> So far the setup, a build, and its delivery to TestFlight have worked on one real account, from an iPhone with the shortcut and for internal testers. Not confirmed yet: installing that build, builds for external testers, the bookmark in any browser, and building a branch that does not have the build script itself. The tool uses calls that Apple does not document, so it may stop working at any time. If you are not comfortable with that, wait.</div>
 
 <p>When GitHub is short of Mac computers, browser builds of iAPS wait or fail. Apple has its own build service, Xcode Cloud, inside App Store Connect. This page helps you set it up from an iPhone or any computer. You do not need a Mac.</p>
 
@@ -79,6 +79,14 @@ Then return to the first tab, press Check, and read the part “GitHub and Apple
 <h2>The bundle id of your app</h2>
 <p>The form starts with the usual one, <code>ru.artpancreas.</code>, your team id and <code>.FreeAPS</code>. If your existing app has another one, enter it. The tool then saves it in the workflow, so that the build uses it too, and remembers it for the next time. In App Store Connect you find it under your app, <em>App Information</em>.</p>
 
+<h2>Internal or external testers</h2>
+<p><strong>Internal testers</strong> are people in your App Store Connect team, you included. <strong>External testers</strong> are anyone else you invited by email or link. The field <em>Builds for</em> decides which kind of build Apple makes:</p>
+<ul>
+<li><em>Internal testers only</em> is right if you build for yourself. App Store Connect marks these builds “Internal”. They cannot be given to an external group later, or to the App Store.</li>
+<li><em>Internal and external testers</em> is for people who share their builds. The build still goes to your internal group by itself. To share it, open the app in App Store Connect, then TestFlight, and add the build to your external group by hand, as you do with builds from GitHub. Apple reviews the first build of a version before external testers get it.</li>
+</ul>
+<p>The choice is saved in the workflow and applies to new builds only. If you change it, the form lists the change before you start a build. The tool creates no groups or testers and sends nothing to Apple for review. For external testers it also locks the workflow, so that only an Admin or App Manager can change or start it; the lock stays if you change back.</p>
+
 <h2>Choosing a branch</h2>
 <p>Type the branch you want in <em>Branch to build</em>. The usual one is <code>main</code>. Xcode Cloud can only start on a branch that has the iAPS build script. If yours does not, the build starts on another branch of your fork, normally <code>dev</code>, and the script switches to the branch you asked for. If your fork does not have the branch at all, it is taken from the original iAPS repository. The form tells you which code will be used before you start.</p>
 <p>The choice is saved in the workflow. It also applies to builds you start on Apple's own page, until you change it with this tool.</p>
@@ -120,7 +128,7 @@ Then return to the first tab, press Check, and read the part “GitHub and Apple
 <ul>
 <li>It runs in your own browser, using the App Store Connect page you are signed in to. It never sees your password.</li>
 <li>It talks only to App Store Connect and to GitHub's public site for programs. There is no server of ours, no statistics, no tracking.</li>
-<li>It remembers only your GitHub user name, the branch and the bundle id of your app, in your browser.</li>
+<li>It remembers only your GitHub user name, the branch, the bundle id of your app and your choice of testers, in your browser.</li>
 <li>It creates the Xcode Cloud entry for your app and one workflow, raises the next build number, and starts builds. Each only after you press a button that says so.</li>
 <li>It deletes nothing, creates no app, and leaves workflows it did not make alone.</li>
 <li>If Apple answers in a way it does not expect, it stops and shows you the answer.</li>

@@ -155,6 +155,12 @@ export function currentVariables(content) {
 
 /* ---- the workflow ---- */
 
+// Who the builds can be given to, by Apple's value in the archive action. The external one is known
+// from one source only.
+const DISTRIBUTION = { internal: "testFlightInternalOnly", external: "testFlightExternalAndAppStore" };
+
+export const cleanAudience = (v) => (Object.hasOwn(DISTRIBUTION, v) ? v : null);
+
 const buildAction = (id) => ({
   id,
   action_type: "build",
@@ -173,7 +179,7 @@ const archiveAction = (id) => ({
   scheme: CONFIG.scheme,
   platform: { name: "iOS" },
   is_required: true,
-  archive_config: { distribution_type: "testFlightInternalOnly" }
+  archive_config: { distribution_type: DISTRIBUTION.internal }
 });
 
 export function newWorkflow({ repoId, xcodeVersion, macosVersion, uuid }) {
@@ -197,7 +203,15 @@ export function newWorkflow({ repoId, xcodeVersion, macosVersion, uuid }) {
   };
 }
 
-export const toArchive = (content) => ({ ...content, actions: [archiveAction(content.actions[0].id)] });
+// apple-calls.md says that external testing needs a locked workflow. The lock is not taken off again,
+// because someone may have set it on purpose.
+export const withAudience = (content, audience) => ({
+  ...content,
+  locked: audience === "external" ? true : content.locked,
+  actions: content.actions.map((a) => ({ ...a, archive_config: { ...a.archive_config, distribution_type: DISTRIBUTION[audience] } }))
+});
+
+export const toArchive = (content, audience) => withAudience({ ...content, actions: [archiveAction(content.actions[0].id)] }, audience);
 
 export const withGroups = (content, groupIds, uuid) => ({
   ...content,
@@ -223,6 +237,8 @@ export function recogniseWorkflow(content) {
   const actions = Array.isArray(content.actions) ? content.actions : [];
   const action = isObject(actions[0]) ? actions[0] : {};
   const stage = { archive: "archive", build: "build" }[action.action_type] ?? null;
+  const type = action.archive_config?.distribution_type;
+  const audience = stage === "archive" ? (Object.keys(DISTRIBUTION).find((k) => DISTRIBUTION[k] === type) ?? null) : null;
   const starts = isObject(content.start_conditions) ? content.start_conditions : {};
   const manual = starts.manual?.branch?.branch;
 
@@ -231,10 +247,7 @@ export function recogniseWorkflow(content) {
   expect(content.container_file_path === CONFIG.workspace, "the workspace it builds");
   expect(actions.length === 1 && stage !== null, "its list of actions");
   expect(action.scheme === CONFIG.scheme && action.platform?.name === "iOS", "the scheme or platform");
-  expect(
-    stage !== "archive" || action.archive_config?.distribution_type === "testFlightInternalOnly",
-    "how the app is distributed"
-  );
+  expect(stage !== "archive" || audience !== null, "how the app is distributed");
   expect(
     manual?.is_all_match === true && Object.entries(starts).every(([k, v]) => k === "manual" || isEmpty(v)),
     "when it starts"
@@ -243,7 +256,7 @@ export function recogniseWorkflow(content) {
   const groupIds = (Array.isArray(content.post_actions) ? content.post_actions : [])
     .filter((p) => p?.type === "testFlight_internal" && p.deployment_config?.archive_action_id === action.id)
     .flatMap((p) => p.deployment_config?.testflight_deployment_ids?.beta_group_ids ?? []);
-  return { ours: differences.length === 0, differences, stage, hasGroup: groupIds.length > 0 };
+  return { ours: differences.length === 0, differences, stage, audience, hasGroup: groupIds.length > 0 };
 }
 
 /* ---- other choices ---- */
@@ -297,11 +310,12 @@ export function setupSteps(state) {
   if (!linked) steps.push("link-app");
   if (!workflow && linked) steps.push("create-workflow");
   if (workflow ? workflow.stage === "build" : !linked) steps.push("archive-workflow");
+  else if (workflow && !workflow.hasGroup && workflow.audience !== state.audience) steps.push("set-audience");
   if (workflow ? !workflow.hasGroup : !linked) steps.push("add-group");
   if (!steps.length) return steps;
   // The number is set before anything that can upload exists.
   if (nextBuildNumber(state.highest, state.nextNumber ?? 1) !== null) {
-    const at = steps.findIndex((s) => ["create-workflow", "archive-workflow", "add-group"].includes(s));
+    const at = steps.findIndex((s) => ["create-workflow", "archive-workflow", "set-audience", "add-group"].includes(s));
     steps.splice(at < 0 ? steps.length : at, 0, "set-build-number");
   }
   return steps;
@@ -310,6 +324,7 @@ export function setupSteps(state) {
 export function startSteps(state) {
   const steps = [];
   if (!variablesMatch(state.workflow.content, wantedVariables(state))) steps.push("set-variables");
+  if (state.workflow.audience !== state.audience) steps.push("set-audience");
   if (nextBuildNumber(state.highest, state.nextNumber) !== null) steps.push("set-build-number");
   return [...steps, "start-build"];
 }
@@ -331,6 +346,11 @@ export function identifierText(state) {
     : `It gets the bundle id ${state.bundleId}, the default of iAPS for your team. No variable is needed for it.`;
 }
 
+const AUDIENCE_TEXT = {
+  internal: "Builds are for internal testers only.",
+  external: "Builds can go to internal and external testers. They reach the internal group by themselves; you add them to an external group by hand in App Store Connect."
+};
+
 export function stepText(step, state) {
   const n = state.highest + 1;
   const names = state.groupChoice.kind === "chosen" ? state.groupChoice.groups.map((g) => `“${g.name}”`).join(", ") : "";
@@ -339,6 +359,9 @@ export function stepText(step, state) {
   const custom = state.identifier.APP_IDENTIFIER;
   const withId = custom ? `, with the bundle id ${custom} saved in it` : "";
   const change = identifierChange(state);
+  const external = state.audience === "external";
+  const kind = external ? "TestFlight builds for internal and external testers" : "TestFlight builds for internal testers";
+  const lock = external ? ", and lock it, so that only an Admin or App Manager can change or start it" : "";
   switch (step) {
     case "create-product":
       return `Turn on Xcode Cloud for “${state.app.name}” with the code in ${state.fork}`;
@@ -349,9 +372,9 @@ export function stepText(step, state) {
     case "set-build-number":
       return `Set the next build number to ${n}, because TestFlight already has ${state.highest}`;
     case "create-workflow":
-      return `Add a workflow named “${CONFIG.workflowName}” that builds for TestFlight, only when you ask, and sends builds to ${group}${withId}`;
+      return `Add a workflow named “${CONFIG.workflowName}” that makes ${kind}, only when you ask, and sends them to ${group}${withId}${lock}`;
     case "archive-workflow":
-      return `Switch that workflow to making TestFlight builds, only when you ask${change ? `, and ${change}` : ""}`;
+      return `Switch that workflow to making ${kind}, only when you ask${change ? `, and ${change}` : ""}${lock}`;
     case "add-group":
       return `Send its finished builds to ${group}`;
     case "set-variables":
@@ -365,6 +388,8 @@ export function stepText(step, state) {
           change
         ].filter(Boolean).join("; ")
       );
+    case "set-audience":
+      return `Change the workflow so that ${external ? "builds can be given to external testers" : "builds are for internal testers only"}${lock}`;
     case "start-build":
       return `Start a build from branch “${p.startBranch}” of ${state.fork}`;
   }
@@ -460,7 +485,7 @@ export function assess(state) {
     blockers.push(`This team has no app with the bundle id ${state.bundleId}. ${state.existingId ? `It does have ${state.existingId}. If that is the app you use, enter it above and check again.` : "This tool works only with an app you already build. Enter the bundle id your app has in TestFlight; it may start with something other than “ru.”."}`);
     return out;
   }
-  out.build += ` ${identifierText(state)}`;
+  out.build += ` ${identifierText(state)} ${AUDIENCE_TEXT[state.audience]}`;
   facts.push(`App: ${state.app.name} (${state.bundleId}). Highest build in TestFlight: ${state.highest || "none"}.`);
   facts.push(
     state.connected

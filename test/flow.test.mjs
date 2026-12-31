@@ -508,6 +508,98 @@ test("bundle id not found: the one that exists is named", async () => {
   assert.match((await checked(fakeWorld(customApp))).view.blockers.join(" "), /may start with something other than/);
 });
 
+/* ---- internal and external testers ---- */
+
+const EXTERNAL = "testFlightExternalAndAppStore";
+const INTERNAL = "testFlightInternalOnly";
+const kindOf = (content) => content.actions[0].archive_config.distribution_type;
+const externalFlow = (more = {}) => {
+  const w = finishedWorkflow({ locked: true, ...more });
+  w.actions[0].archive_config.distribution_type = EXTERNAL;
+  return w;
+};
+const saved = (world) => world.writes().filter((e) => e.path.includes("workflows-v15")).map((e) => e.body);
+
+test("testers: the default is internal only and does not lock", async () => {
+  const world = fakeWorld();
+  const { flow, state, view } = await checked(world);
+  assert.match(view.build, /internal testers only/);
+  await flow.setUp(state, null);
+  assert.deepEqual([kindOf(saved(world).at(-1)), saved(world).at(-1).locked], [INTERNAL, false]);
+});
+
+test("testers: external from the start, delivery stays internal", async () => {
+  const linked = readyWorld();
+  delete flows(linked)["flow-1"];
+  for (const world of [fakeWorld(), linked]) {
+    const { flow, state, view } = await checked(world, { audience: "external" });
+    assert.match(view.build, /by hand in App Store Connect/);
+    assert.match(view.setup.map((s) => stepText(s, state)).join(" "), /internal and external testers.*lock it/);
+    await flow.setUp(state, null);
+    const last = saved(world).at(-1);
+    assert.deepEqual([kindOf(last), last.locked], [EXTERNAL, true]);
+    assert.deepEqual(last.post_actions.map((p) => p.type), ["testFlight_internal"]);
+    assert.equal(world.log.some((e) => e.path.startsWith("/iris/") && e.method !== "GET"), false);
+    const next = assess(await flow.check(input()));
+    assert.equal(next.start.includes("set-audience"), false, "without a new choice the workflow is kept");
+  }
+});
+
+test("testers: an existing workflow keeps its kind over the remembered one until the user chooses", async () => {
+  const world = readyWorld(externalFlow());
+  const kept = await checked(world, { branch: "dev", savedAudience: "internal" });
+  assert.equal(kept.state.audience, "external");
+  assert.deepEqual(kept.view.start, ["start-build"]);
+  assert.deepEqual((await checked(fakeWorld(), { savedAudience: "external" })).state.audience, "external");
+});
+
+test("testers: Start changes the kind both ways and nothing else", async () => {
+  for (const [from, audience, words, want] of [
+    [finishedWorkflow({ extra: 1 }), "external", /can be given to external testers, and lock it/, externalFlow({ extra: 1 })],
+    [externalFlow({ extra: 1 }), "internal", /are for internal testers only$/, finishedWorkflow({ extra: 1, locked: true })]
+  ]) {
+    const world = readyWorld(from);
+    const { flow, state, view } = await checked(world, { branch: "dev", audience });
+    assert.deepEqual(view.start, ["set-audience", "start-build"]);
+    assert.match(stepText("set-audience", state), words);
+    await flow.startBuild(state);
+    assert.deepEqual(saved(world), [want]);
+    assert.equal(world.builds.length, 1);
+  }
+});
+
+test("testers: Set up changes the kind of an archive workflow without a group", async () => {
+  const world = readyWorld({ post_actions: [] });
+  const { flow, state, view } = await checked(world, { audience: "external" });
+  assert.deepEqual(view.setup, ["set-audience", "add-group"]);
+  await flow.setUp(state, null);
+  assert.equal(kindOf(flows(world)["flow-1"]), EXTERNAL);
+});
+
+test("testers: Start refuses if the kind did not hold or changed", async () => {
+  const lost = readyWorld({}, { override: (e, reply) => e.method === "PUT" && e.path.includes("workflows-v15") && reply(200, "") });
+  const a = await checked(lost, { branch: "dev", audience: "external" });
+  await assert.rejects(a.flow.startBuild(a.state), /did not keep the choice of testers/);
+
+  const moved = readyWorld();
+  const b = await checked(moved, { branch: "dev" });
+  flows(moved)["flow-1"] = externalFlow();
+  await assert.rejects(b.flow.startBuild(b.state), /different from the last check/);
+
+  // Changed by someone else between the last look and the start.
+  const late = readyWorld({}, { nextNumber: 5 });
+  const c = await checked(late, { branch: "dev", audience: "internal" });
+  late.override = (e) => { if (e.method === "PUT" && e.path.endsWith("next-build-number")) flows(late)["flow-1"] = externalFlow(); };
+  await assert.rejects(c.flow.startBuild(c.state), /not set for the testers you were shown\. No build was started/);
+  for (const world of [lost, moved, late]) assert.deepEqual(world.builds, []);
+});
+
+test("testers: an unknown kind is not ours", async () => {
+  const w = finishedWorkflow();
+  w.actions[0].archive_config.distribution_type = "somethingElse";
+  assert.match((await checked(readyWorld(w))).view.blockers.join(" "), /how the app is distributed/);
+});
+
 /* ---- unexpected answers ---- */
 
 test("Check stops at any unexpected answer from Apple", async () => {

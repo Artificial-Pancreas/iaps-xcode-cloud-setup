@@ -4,13 +4,14 @@ import { createGitHub } from "./github.js";
 import { createJournal } from "./report.js";
 import {
   accountMismatch, assess, chooseGroups, currentVariables, defaultBundleId, findProduct, highestBuild, isBuildable, manualPlan, newWorkflow, nextBuildNumber,
-  identifierVariable, planBranch, recogniseWorkflow, repositoryMatch, stepText, toArchive, variablesMatch, wantedVariables, withGroups, withVariables
+  identifierVariable, planBranch, recogniseWorkflow, repositoryMatch, stepText, toArchive, variablesMatch, wantedVariables, withAudience, withGroups, withVariables
 } from "./plan.js";
 
 const cloneUrl = (owner) => `https://github.com/${owner}/${CONFIG.repo}.git`;
 const changed = (what) => new StopError(`${what} Nothing more was changed. Press Check to see the current state.`);
 
-// input: { teamId, owner, branch, bundleId, savedBundleId, groupId, manual: { startBranch, fromUpstream } | null }
+// `audience` is what the user chose in the form, or null; `savedAudience` is the choice of last time.
+// input: { teamId, owner, branch, bundleId, savedBundleId, audience, savedAudience, groupId, manual: { startBranch, fromUpstream } | null }
 export function createFlow({ fetch, uuid, timeoutMs }) {
   // Check and every lookup use a client that refuses to write.
   const journal = createJournal(PATH_WORDS);
@@ -30,7 +31,7 @@ export function createFlow({ fetch, uuid, timeoutMs }) {
   const highestOf = async (appId) =>
     highestBuild(await reader.buildVersions(appId, (versions) => highestBuild(versions) !== null));
 
-  // The workflow with our name: null, { foreign } or { id, content, stage, hasGroup }.
+  // The workflow with our name: null, { foreign } or { id, content, stage, audience, hasGroup }.
   async function findWorkflow(team, product) {
     const all = await reader.workflows(team, product);
     const named = all.filter((w) => w.name === CONFIG.workflowName);
@@ -40,7 +41,7 @@ export function createFlow({ fetch, uuid, timeoutMs }) {
     const content = await reader.workflow(team, product, named[0].id);
     const seen = recogniseWorkflow(content);
     if (!seen.ours) return { others, workflow: null, foreign: seen.differences };
-    return { others, foreign: null, workflow: { id: named[0].id, content, stage: seen.stage, hasGroup: seen.hasGroup } };
+    return { others, foreign: null, workflow: { id: named[0].id, content, stage: seen.stage, audience: seen.audience, hasGroup: seen.hasGroup } };
   }
 
   async function ownWorkflow(team, product, workflowId) {
@@ -55,7 +56,7 @@ export function createFlow({ fetch, uuid, timeoutMs }) {
     journal.note(`Check: fork ${input.owner}/${CONFIG.repo}, branch ${input.branch}`);
     const state = await readState(input);
     const a = assess(state);
-    journal.note(`Result: plan ${state.plan.kind}, set up [${a.setup ?? ""}], start [${a.start ?? ""}], connect ${a.connect ?? "no"}, blockers ${a.blockers.length}`);
+    journal.note(`Result: plan ${state.plan.kind}, testers ${state.audience}, set up [${a.setup ?? ""}], start [${a.start ?? ""}], connect ${a.connect ?? "no"}, blockers ${a.blockers.length}`);
     return state;
   }
 
@@ -63,7 +64,7 @@ export function createFlow({ fetch, uuid, timeoutMs }) {
   async function readState(input, plan = null) {
     const { owner, bundleId, branch } = input;
     const state = {
-      input, bundleId, identifier: null, existingId: null, branch, fork: `${owner}/${CONFIG.repo}`,
+      input, bundleId, identifier: null, audience: "internal", existingId: null, branch, fork: `${owner}/${CONFIG.repo}`,
       app: null, appId: null, highest: 0, connected: false, connectDetail: null, handle: null, provider: null, link: null, ownerKind: null, issues: [],
       product: null, productProblem: null, workflow: null, foreign: null, otherWorkflows: [], nextNumber: null,
       repository: null, groupChoice: { kind: "none", groups: [] }, plan: { kind: "unknown", why: "not asked" }
@@ -77,6 +78,7 @@ export function createFlow({ fetch, uuid, timeoutMs }) {
       throw new StopError(`App Store Connect is showing another team. Switch to “${team.name}” in the menu at the top right of the website, then check again.`);
     }
 
+    state.audience = input.audience ?? input.savedAudience ?? "internal";
     state.identifier = identifierVariable(bundleId, team.appleId);
     state.app = await reader.findApp(team.id, bundleId);
     if (!state.app) {
@@ -95,6 +97,8 @@ export function createFlow({ fetch, uuid, timeoutMs }) {
         state.product = { id: found.id, linked: found.linked };
         const w = await findWorkflow(team.id, found.id);
         state.workflow = w.workflow;
+        // Without a choice by the user the workflow stays as it is.
+        state.audience = input.audience ?? w.workflow?.audience ?? state.audience;
         state.foreign = w.foreign;
         state.otherWorkflows = w.others;
         // Whether an unlinked product answers this is not known, and nothing needs it yet.
@@ -132,7 +136,7 @@ export function createFlow({ fetch, uuid, timeoutMs }) {
   // Reads everything again and goes on only if the button would still do what the user was shown.
   async function confirmUnchanged(shown, input, action) {
     const fresh = await readState(input, action === "setup" ? shown.plan : null);
-    const view = (s) => JSON.stringify([assess(s)[action], s.plan, s.app, s.product, s.workflow?.id, s.workflow && currentVariables(s.workflow.content), s.identifier, s.groupChoice]);
+    const view = (s) => JSON.stringify([assess(s)[action], s.plan, s.app, s.product, s.workflow?.id, s.workflow && currentVariables(s.workflow.content), s.identifier, s.workflow?.audience, s.audience, s.groupChoice]);
     if (!assess(fresh)[action] || view(fresh) !== view(shown)) throw changed("Something is different from the last check.");
     return fresh;
   }
@@ -157,6 +161,13 @@ export function createFlow({ fetch, uuid, timeoutMs }) {
     if (wanted === null) return;
     await writer.setNextNumber(team, product, wanted);
     if ((await reader.nextNumber(team, product)) < wanted) throw changed("Apple did not keep the new build number.");
+  }
+
+  async function setAudience(team, product, workflow, audience) {
+    const { content, stage } = await ownWorkflow(team, product, workflow);
+    if (stage !== "archive") throw changed("The workflow was changed in the meantime.");
+    await writer.putWorkflow(team, product, workflow, withAudience(content, audience));
+    if ((await ownWorkflow(team, product, workflow)).audience !== audience) throw changed("Apple did not keep the choice of testers.");
   }
 
   async function setUp(shown, groupId, progress = () => {}) {
@@ -209,13 +220,14 @@ export function createFlow({ fetch, uuid, timeoutMs }) {
         const content = await freshContent();
         await checkGroups();
         workflow = uuid();
-        await writer.putWorkflow(team, product, workflow, withGroups(toArchive(content), groupIds, uuid));
+        await writer.putWorkflow(team, product, workflow, withGroups(toArchive(content, state.audience), groupIds, uuid));
       },
       "archive-workflow": async () => {
         const { content, stage } = await ownWorkflow(team, product, workflow);
         if (stage !== "build") throw changed("The workflow was changed in the meantime.");
-        await writer.putWorkflow(team, product, workflow, withVariables(toArchive(content), state.identifier, uuid));
+        await writer.putWorkflow(team, product, workflow, withVariables(toArchive(content, state.audience), state.identifier, uuid));
       },
+      "set-audience": () => setAudience(team, product, workflow, state.audience),
       "add-group": async () => {
         await checkGroups();
         const { content, stage, hasGroup } = await ownWorkflow(team, product, workflow);
@@ -226,7 +238,7 @@ export function createFlow({ fetch, uuid, timeoutMs }) {
 
     await runSteps(assess(state).setup, run, state, progress);
     const end = await ownWorkflow(team, product, workflow);
-    if (end.stage !== "archive" || !end.hasGroup) throw changed("Apple accepted the setup, but the workflow does not look finished.");
+    if (end.stage !== "archive" || !end.hasGroup || end.audience !== state.audience) throw changed("Apple accepted the setup, but the workflow does not look finished.");
   }
 
   async function startBuild(shown, progress = () => {}) {
@@ -244,10 +256,12 @@ export function createFlow({ fetch, uuid, timeoutMs }) {
         await writer.putWorkflow(team, product, workflow, withVariables(content, wantedVariables(state), uuid));
       },
       "set-build-number": () => raiseNumber(team, product, state.appId),
+      "set-audience": () => setAudience(team, product, workflow, state.audience),
       "start-build": async () => {
         // A build uses what the workflow holds, so the saved choice is confirmed right before the start.
-        const { content, stage, hasGroup } = await ownWorkflow(team, product, workflow);
+        const { content, stage, audience, hasGroup } = await ownWorkflow(team, product, workflow);
         if (stage !== "archive" || !hasGroup || content.disabled) throw changed("The workflow was changed in the meantime.");
+        if (audience !== state.audience) throw changed("The workflow is not set for the testers you were shown. No build was started.");
         if (!variablesMatch(content, wantedVariables(state))) throw changed("The workflow does not hold the branch or bundle id you were shown. No build was started.");
         await writer.startBuild(team, product, uuid(), workflow, plan.startBranch);
       }
